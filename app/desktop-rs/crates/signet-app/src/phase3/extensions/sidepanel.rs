@@ -59,6 +59,7 @@ impl Core {
         if have != want {
             changed = true;
             if let Some(p) = self.phase3.extensions.rt.as_mut().and_then(|r| r.side.take()) {
+                shared.clear_view_role(p.view.id());
                 p.view.close();
             }
             if let Some(v) = want {
@@ -77,6 +78,10 @@ impl Core {
         let opts = ViewOptions { profile: ProfileKind::persistent("default"), url, bounds: bounds(place(self.content_area)), visible: true, transparent_background: false };
         match WebView::create(parent, opts) {
             Ok(view) => {
+                // The gate and the binder must know this page is a side panel, not a tab.
+                if let Some(shared) = self.ext_shared() {
+                    shared.set_view_role(view.id(), signet_extensions::context_kind::PageType::SidePanel);
+                }
                 if let Some(rt) = self.phase3.extensions.rt.as_mut() {
                     rt.side = Some(Panel { shown: v.clone(), view });
                 }
