@@ -133,6 +133,7 @@ new installer is covered by `tests/js_smoke.rs` (Node, real Rust generated confi
 | `bridge.js` | Promise request/response helper over `window.__signetPost` / `window.__signetDispatch`; subscription for pushed events. |
 | `extension-apis-install.js` | `installApis(config, bridge, target)`: builds `chrome`/`browser` from `config.implemented`, hand written members (runtime messaging, ports, i18n, contextMenus `onclick`, `action.setIcon` imageData, `onAuthRequired`, settings, DNR enums) and the catalog safety net. Testable in Node. |
 | `extension-apis.js` | Entry point: context check (`chrome-extension://`, not sandboxed), install, report `__installed`. Content scripts get a private object in `window.__signetContent[id]`. |
+| `api-binder.js`, `api-custom-bindings.js`, `api-schema.json`, `api-status.json` | The schema driven alternative to `extension-apis-install.js`, behind a flag (section 7). |
 | `webstore.js` | `chrome.webstorePrivate` for Web Store pages. |
 | `api-catalog.json` | The API catalog (also read by Rust). |
 
@@ -223,3 +224,44 @@ folders stay in `state.json` settings (signet-core); the host returns the new li
 - `crx::unzip` caps the extracted size at 512 MB; the CRX3 verification checks every proof and the `crx_id` binding but not a
   publisher key allow list.
 - The `notify` based watcher test is timing dependent on Linux inotify and Windows.
+
+## 7. API binder (schema driven `chrome` object)
+
+A second page-side installer, built from Chromium's own API schemas, sits next to `extension-apis-install.js` and is chosen by a
+flag, so nothing changes until the Rust dispatcher migrates.
+
+| Piece | Role |
+| --- | --- |
+| `schema/chromium/` | Vendored inputs: Chromium `chrome/common/extensions/api` and `extensions/common/api` schemas (`.json`, `.idl`, `.webidl`) and the six `_{api,manifest,permission}_features.json` files (BSD, headers kept). Refresh by copying newer files over them. |
+| `tools/gen_api_schema.py` | Python 3, standard library only. `python3 tools/gen_api_schema.py` writes `assets/api-schema.json` and `assets/api-status.json`; `--check` fails when they are stale (also run by `cargo test`, `tests/js_binder.rs`); `--lint-status` checks the status files; `--init-status` creates missing status files. |
+| `assets/api-schema.json` | Normalized schema, one namespace per line: functions with typed parameters, overloads, `returns_async`; events with filters and `extraParameters`; properties and constants; types with real enum values; `availability` (contexts, manifest version, dependencies on permissions, manifest keys and other APIs, platform); `permissions` and `manifestKeys` tables. Only what a stable desktop Chrome gives an `extension` is kept, so ChromeOS, dev/trunk, allowlisted, policy and flagged namespaces and members are absent. |
+| `assets/api-status/<ns>.json` | One small file per namespace (so parallel work never conflicts): `{ "status": "implemented" or "partial" or "stub", "notes", "members": { "<member>": { "status", "notes" } } }`. `stub` members reject with `chrome.<ns>.<member> is not supported in Signet.`. `assets/api-status.json` is the generated bundle the page receives (regenerate it on a merge conflict). |
+| `assets/api-binder.js` | `__signetBindApis(config, bridge, target)`, same signature and report as `installApis`: lazy namespace accessors, Chromium argument matching and error texts, callback and promise forms, `runtime.lastError` (with the "Unchecked runtime.lastError" log), enums and constants, events (`addListener/removeListener/hasListener/hasListeners`, URL filters, `extraParameters`, rules events). |
+| `assets/api-custom-bindings.js` | Custom bindings, each named after the Chromium one it mirrors: `runtime` (messaging, ports), `i18n`, `contextMenus` (`context_menus_handlers`), `set_icon`, `storage`, `chrome_setting`, `web_request`, `dom`, `extension`. |
+| `tests/js/*.test.js` | Node tests of the binder (`node --test tests/js/`), run by `cargo test` through `tests/js_binder.rs`. |
+
+**Switching it on**: set `"apiBinder": true` in the page config, or run the app with `SIGNET_API_BINDER=1` (read by
+`assets::context_script`; `assets::binder_context_script` always uses it). Off by default.
+
+**Host protocol** (what the Rust dispatcher has to provide):
+
+- `argStyle`: `"legacy"` (default) sends the arguments exactly as the extension passed them (callback removed, trailing
+  `undefined` removed), which is what `host.rs` parses today. `"full"` sends the validated, full-arity list with `null` for
+  every skipped optional argument, so a handler can read `args[i]` positionally with no guessing. `runtime.sendMessage` is
+  `[extensionId or null, message, options or null]` in full style.
+- Results: `{ "ok": true, "value": ... }` or `{ "ok": false, "error": "<message>" }`; the message becomes the rejection and
+  `runtime.lastError.message`. Use Chrome's texts (`No tab with id: 5.`, `Could not establish connection. Receiving end does not exist.`).
+- Listener registration (`reportListeners`, on by default with `argStyle: "full"`): `__listen` with `{ event, listenerId, filter?, extraInfoSpec? }`
+  on every `addListener` (`filter` is the `filters` object of events such as `webNavigation.*`, or the first extra parameter of
+  `webRequest.*`) and `__unlisten` with `{ event, listenerId }` on removal. Use it to wake a worker lazily and to filter on the host side.
+- Config the binder reads, besides today's: `permissions: { permissions: [...], origins: [...] }` (the EFFECTIVE grants; without it
+  optional permissions count as granted, like the current installer), `status` (the api-status bundle; ignored when `implemented` is
+  sent, which then decides what is a stub), `platform` (`mac`, `win` or `linux`), `context.type` (`background`, `popup`, `tab`, `options`,
+  `side_panel`, `offscreen`, `sandbox`; `offscreen` and `sandbox` change the feature context), `context.kind` (`worker`, `page`, `content`,
+  `user_script`, `web_page`), `context.url` (web pages), `delegated: { <namespace>: bool }` (answers for features with a delegated check,
+  such as `userScripts` needing developer mode), `unpacked`, `developerMode`, `storageSessionAccess`, `promisesInMv2` (default true),
+  `browserAlias` (default true).
+- Events pushed by the host keep the current names (`<ns>.<event>`, `storage.local.onChanged`, `port.onMessage:<id>`...).
+  `permissions.onAdded` and `permissions.onRemoved` make namespaces appear and disappear.
+- Calls the binder makes that the host already knows: `runtime.__openContext`, `runtime.__reply`, `__accept`, `__decline`, `__portPost`,
+  `__portClose`, `webRequest.authListeners`, `webRequest.authResponse`, and `__installed` (from `extension-apis.js`).
