@@ -179,6 +179,7 @@ fn net_event(s: &Shared, ev: &NetEvent) -> NetAnswer {
 impl Core {
     /// Takes what the helper threads queued (effects, frame events).
     pub(super) fn ext_drain_web(&mut self, shared: &Arc<Shared>) {
+        super::isolation::tick(shared);
         for item in shared.web.take() {
             match item {
                 WebItem::Effects(fx) => self.ext_apply(fx),

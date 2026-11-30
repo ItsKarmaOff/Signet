@@ -55,6 +55,8 @@ struct Frame {
     session: Session,
     parent: Option<String>,
     url: String,
+    /// Order of first sight: frames are listed in it (document order, mostly).
+    seq: u64,
 }
 
 #[derive(Default)]
@@ -66,6 +68,7 @@ pub struct Driver {
     /// Worlds being created, with the programs waiting for them.
     creating: HashMap<(String, String), Vec<String>>,
     bound: HashSet<(Session, String)>,
+    next_seq: u64,
 }
 
 fn send(session: &Session, method: &'static str, params: Value, tag: Tag) -> Act {
@@ -92,6 +95,17 @@ impl Driver {
         setup(&None)
     }
 
+    fn put(&mut self, id: &str, session: &Session, parent: Option<String>, url: String) {
+        let seq = match self.frames.get(id) {
+            Some(f) => f.seq,
+            None => {
+                self.next_seq += 1;
+                self.next_seq
+            }
+        };
+        self.frames.insert(id.to_string(), Frame { session: session.clone(), parent, url, seq });
+    }
+
     fn drop_frame(&mut self, id: &str) {
         self.worlds.retain(|(f, _), _| f != id);
         self.creating.retain(|(f, _), _| f != id);
@@ -115,7 +129,7 @@ impl Driver {
                 let parent = f["parentId"].as_str().map(String::from);
                 let url = frame_url(f);
                 self.drop_frame(id);
-                self.frames.insert(id.to_string(), Frame { session: session.clone(), parent: parent.clone(), url: url.clone() });
+                self.put(id, session, parent.clone(), url.clone());
                 vec![Act::Plan(PlanFrame { frame_id: id.to_string(), is_main: parent.is_none(), parent_id: parent, url })]
             }
             "Page.frameDetached" => {
@@ -204,7 +218,7 @@ impl Driver {
                     {
                         let parent = f["parentId"].as_str().map(String::from);
                         let url = frame_url(f);
-                        self.frames.insert(id.to_string(), Frame { session: session.clone(), parent: parent.clone(), url: url.clone() });
+                        self.put(id, &session, parent.clone(), url.clone());
                         out.push(Act::Plan(PlanFrame { frame_id: id.to_string(), is_main: parent.is_none(), parent_id: parent, url }));
                     }
                     if let Some(children) = node["childFrames"].as_array() {
@@ -252,9 +266,9 @@ impl Driver {
 
     /// `(id, parent id, url, is main)` of every frame, main first.
     pub fn frames(&self) -> Vec<(String, Option<String>, String, bool)> {
-        let mut v: Vec<_> = self.frames.iter().map(|(id, f)| (id.clone(), f.parent.clone(), f.url.clone(), f.parent.is_none())).collect();
-        v.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
-        v
+        let mut v: Vec<_> = self.frames.iter().map(|(id, f)| (f.seq, id.clone(), f.parent.clone(), f.url.clone(), f.parent.is_none())).collect();
+        v.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.0.cmp(&b.0)));
+        v.into_iter().map(|(_, id, parent, url, main)| (id, parent, url, main)).collect()
     }
 
     pub fn main_frame(&self) -> Option<String> {

@@ -255,6 +255,23 @@ pub fn check_extension_navigation(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Pairs each frame of the isolated worlds (DevTools ids) with the frame of the engine (CEF ids) it most likely is, to
+/// give `scripting` results the frame numbers the extension knows from `webNavigation`. Both lists are `(url, is main)` in
+/// document order; the main frame matches the main frame, the others match by URL, in order among equal URLs.
+pub fn match_frames(cef: &[(String, bool)], isolated: &[(String, bool)]) -> Vec<Option<usize>> {
+    isolated
+        .iter()
+        .enumerate()
+        .map(|(i, (url, is_main))| {
+            if *is_main {
+                return cef.iter().position(|c| c.1);
+            }
+            let nth = isolated[..i].iter().filter(|p| !p.1 && p.0 == *url).count();
+            cef.iter().enumerate().filter(|(_, c)| !c.1 && c.0 == *url).nth(nth).map(|(j, _)| j)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Pages of extensions: web accessible resources, CSP
 
@@ -372,6 +389,17 @@ pub fn page_csp(manifest: &Manifest, rel: &str) -> String {
         _ if mv3 => MV3_PAGES.to_string(),
         _ => MV2_PAGES.to_string(),
     }
+}
+
+/// The CSP of the generated background page that stands in for a service worker: the page CSP plus `'unsafe-eval'` in
+/// `script-src`, because the `importScripts` emulation evaluates the files it loads. Residual risk: code of the
+/// extension itself may use `eval` there, which a real service worker forbids.
+pub fn background_page_csp(manifest: &Manifest) -> String {
+    page_csp(manifest, "_generated_background_page.html")
+        .split(';')
+        .map(|d| if d.trim_start().starts_with("script-src") && !d.contains("'unsafe-eval'") { format!("{} 'unsafe-eval'", d.trim_end()) } else { d.to_string() })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn policy_value(manifest: &Manifest, key: &str, allowed: &[&str]) -> Option<String> {
@@ -511,6 +539,15 @@ mod tests {
     }
 
     #[test]
+    fn isolated_frames_are_paired_with_engine_frames_by_url_and_order() {
+        let f = |u: &str, m: bool| (u.to_string(), m);
+        let cef = [f("https://a.test/", true), f("https://x.test/", false), f("https://x.test/", false), f("https://y.test/", false)];
+        let iso_frames = [f("https://a.test/", true), f("https://y.test/", false), f("https://x.test/", false), f("https://x.test/", false), f("https://gone.test/", false)];
+        assert_eq!(match_frames(&cef, &iso_frames), vec![Some(0), Some(3), Some(1), Some(2), None]);
+        assert_eq!(match_frames(&[], &iso_frames), vec![None; 5]);
+    }
+
+    #[test]
     fn javascript_urls_are_refused_even_when_disguised() {
         for bad in ["javascript:alert(1)", "JavaScript:alert(1)", "  javascript:x", "java\nscript:x", "\tjavascript:x", "java\tscr\nipt:x"] {
             assert_eq!(check_extension_navigation(bad), Err(JAVASCRIPT_URL_ERROR.to_string()), "{bad:?}");
@@ -577,6 +614,13 @@ mod tests {
         assert_eq!(page_csp(&v2d, "p.html"), MV2_PAGES);
         let sb = Manifest::from_value(json!({ "manifest_version": 3, "name": "T", "version": "1", "sandbox": { "pages": ["s.html"] } })).unwrap();
         assert!(page_csp(&sb, "s.html").starts_with("sandbox "));
+    }
+
+    #[test]
+    fn the_generated_background_page_may_evaluate_the_files_it_imports() {
+        let csp = background_page_csp(&mv3(json!({})));
+        assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules' 'unsafe-eval'") && csp.contains("object-src 'self'"));
+        assert!(!page_csp(&mv3(json!({})), "popup.html").contains("'unsafe-eval'"));
     }
 
     #[test]
