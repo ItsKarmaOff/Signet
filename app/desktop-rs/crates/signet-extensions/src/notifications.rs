@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub const CLICKED_EVENT: &str = "notifications.onClicked";
 pub const BUTTON_EVENT: &str = "notifications.onButtonClicked";
 pub const CLOSED_EVENT: &str = "notifications.onClosed";
+pub const PERMISSION_EVENT: &str = "notifications.onPermissionLevelChanged";
 
 /// Chrome shows at most two buttons.
 pub const MAX_BUTTONS: usize = 2;
@@ -21,6 +22,10 @@ pub const MAX_BUTTONS: usize = 2;
 pub struct ChromeNotification {
     pub kind: String,
     pub icon_url: Option<String>,
+    /// `imageUrl`, the big picture of an `image` notification.
+    pub image_url: Option<String>,
+    /// `progress` (0 to 100) of a `progress` notification.
+    pub progress: Option<i64>,
     pub title: String,
     pub message: String,
     pub context_message: Option<String>,
@@ -37,6 +42,8 @@ impl ChromeNotification {
         Some(ChromeNotification {
             kind: s("type")?,
             icon_url: s("iconUrl"),
+            image_url: s("imageUrl"),
+            progress: v.get("progress").and_then(|p| p.as_i64()),
             title: s("title")?,
             message: s("message")?,
             context_message: s("contextMessage"),
@@ -66,9 +73,13 @@ pub struct NotificationSpec {
     pub body: String,
     pub silent: Option<bool>,
     pub icon: Option<String>,
+    /// The picture of an `image` notification (path or data URL).
+    pub image: Option<String>,
+    /// Percentage of a `progress` notification.
+    pub progress: Option<i64>,
     pub urgency: Urgency,
     pub never_timeout: bool,
-    /// Action button labels (macOS only).
+    /// Action button labels (at most two).
     pub actions: Vec<String>,
 }
 
@@ -81,18 +92,19 @@ pub fn urgency_of(priority: Option<f64>) -> Urgency {
     }
 }
 
-/// Buttons the platform can show: macOS only (Windows would need toast XML, Linux ignores them). At most two.
-pub fn buttons_of(opts: &ChromeNotification, platform: CommandPlatform) -> Vec<String> {
-    if platform != CommandPlatform::Darwin {
-        return vec![];
-    }
+/// Buttons shown: every platform's notification service has actions (macOS actions, Windows toast buttons, freedesktop
+/// actions). At most two, like Chrome.
+pub fn buttons_of(opts: &ChromeNotification, _platform: CommandPlatform) -> Vec<String> {
     opts.buttons.iter().take(MAX_BUTTONS).cloned().collect()
 }
 
 /// Chrome notification options to the platform's. `icon` is a path or data URL already checked by the caller.
-pub fn to_spec(opts: &ChromeNotification, platform: CommandPlatform, app_name: &str, icon: Option<String>) -> NotificationSpec {
-    let body = match (&opts.kind[..], &opts.items) {
-        ("list", Some(items)) => items.iter().map(|(t, m)| format!("{t} - {m}")).collect::<Vec<_>>().join("\n"),
+pub fn to_spec(opts: &ChromeNotification, platform: CommandPlatform, app_name: &str, icon: Option<String>, image: Option<String>) -> NotificationSpec {
+    let progress = opts.progress.filter(|_| opts.kind == "progress").map(|p| p.clamp(0, 100));
+    let body = match (&opts.kind[..], &opts.items, progress) {
+        ("list", Some(items), _) => items.iter().map(|(t, m)| format!("{t} - {m}")).collect::<Vec<_>>().join("\n"),
+        // No platform service draws Chrome's progress bar: the percentage is spelled out.
+        ("progress", _, Some(p)) => format!("{}\n{p}%", opts.message),
         _ => opts.message.clone(),
     };
     NotificationSpec {
@@ -101,6 +113,8 @@ pub fn to_spec(opts: &ChromeNotification, platform: CommandPlatform, app_name: &
         body,
         silent: opts.silent,
         icon,
+        image: image.filter(|_| opts.kind == "image"),
+        progress,
         urgency: urgency_of(opts.priority),
         never_timeout: opts.require_interaction,
         actions: buttons_of(opts, platform),
@@ -138,6 +152,12 @@ pub fn merge_options(current: &ChromeNotification, changes: &Value) -> ChromeNot
     if let Some(v) = patch("requireInteraction").and_then(|v| v.as_bool()) {
         next.require_interaction = v;
     }
+    if let Some(v) = patch("imageUrl").and_then(|v| v.as_str()) {
+        next.image_url = Some(v.into());
+    }
+    if let Some(v) = patch("progress").and_then(|v| v.as_i64()) {
+        next.progress = Some(v);
+    }
     if let Some(parsed) = ChromeNotification::from_json(&json!({ "type": "x", "title": "x", "message": "x", "items": obj.get("items"), "buttons": obj.get("buttons") })) {
         if patch("items").is_some() {
             next.items = parsed.items;
@@ -166,6 +186,7 @@ pub struct ExtensionNotifications {
     app_name: String,
     /// A path or data URL for an icon, or None when it is not the extension's own file.
     icon: Box<dyn Fn(&str, &str) -> Option<String> + Send + Sync>,
+    /// `getPermissionLevel`: the OS lets the app show notifications.
     supported: bool,
     entries: HashMap<String, Vec<(String, Entry)>>,
     counter: u64,
@@ -176,6 +197,18 @@ pub struct ExtensionNotifications {
 impl ExtensionNotifications {
     pub fn new(emitter: Arc<dyn Emitter>, platform: CommandPlatform, app_name: &str, icon: Box<dyn Fn(&str, &str) -> Option<String> + Send + Sync>, supported: bool) -> Self {
         ExtensionNotifications { emitter, platform, app_name: app_name.into(), icon, supported, entries: HashMap::new(), counter: 0, next_handle: 0, effects: vec![] }
+    }
+
+    /// The OS permission of the app changed (the user switched notifications off or on). Extensions hear about a change.
+    pub fn set_permission(&mut self, granted: bool) {
+        if self.supported == granted {
+            return;
+        }
+        self.supported = granted;
+        let level = if granted { "granted" } else { "denied" };
+        for id in self.emitter.extensions_with("notifications") {
+            self.emitter.emit(&id, PERMISSION_EVENT, vec![json!(level)], false, false);
+        }
     }
 
     /// Show/close work for the app, since the last call.
@@ -200,7 +233,11 @@ impl ExtensionNotifications {
         };
         self.next_handle += 1;
         let handle = self.next_handle;
-        let spec = to_spec(&opts, self.platform, &self.app_name, icon);
+        let image = match &opts.image_url {
+            Some(url) if opts.kind == "image" => Some((self.icon)(ext, url).ok_or_else(|| ApiError::new("Unable to download all specified images."))?),
+            _ => None,
+        };
+        let spec = to_spec(&opts, self.platform, &self.app_name, icon, image);
         self.entries.entry(ext.to_string()).or_default().push((id.to_string(), Entry { handle, opts }));
         self.effects.push(NotifEffect::Show { handle, spec });
         Ok(())
@@ -212,6 +249,12 @@ impl ExtensionNotifications {
         let opts = ChromeNotification::from_json(raw).ok_or_else(|| ApiError::new("Missing required notification options."))?;
         if !["basic", "image", "list", "progress"].contains(&opts.kind.as_str()) {
             return Err(ApiError::new(format!("Invalid notification type: {}.", opts.kind)));
+        }
+        if opts.kind == "progress" && !opts.progress.is_some_and(|p| (0..=100).contains(&p)) {
+            return Err(ApiError::new("The progress of a progress notification must be between 0 and 100."));
+        }
+        if opts.kind == "list" && opts.items.is_none() {
+            return Err(ApiError::new("Some of the required properties are missing: items are required for a list notification."));
         }
         let id = match first.as_str().filter(|s| !s.is_empty()) {
             Some(s) => s.to_string(),
@@ -317,9 +360,9 @@ mod tests {
 
     #[test]
     fn maps_title_message_priority_silent_and_require_interaction() {
-        let s = to_spec(&parsed(json!({ "priority": 2, "silent": true, "requireInteraction": true, "contextMessage": "ctx" })), Linux, "Signet", None);
+        let s = to_spec(&parsed(json!({ "priority": 2, "silent": true, "requireInteraction": true, "contextMessage": "ctx" })), Linux, "Signet", None, None);
         assert_eq!((s.title.as_str(), s.subtitle.as_str(), s.body.as_str(), s.silent, s.urgency, s.never_timeout), ("T", "ctx", "M", Some(true), Urgency::Critical, true));
-        let s = to_spec(&parsed(json!({})), Linux, "Signet", Some("/x/i.png".into()));
+        let s = to_spec(&parsed(json!({})), Linux, "Signet", Some("/x/i.png".into()), None);
         assert_eq!((s.subtitle.as_str(), s.icon.as_deref(), s.urgency, s.never_timeout), ("Signet", Some("/x/i.png"), Urgency::Normal, false));
         assert_eq!(urgency_of(Some(-1.0)), Urgency::Low);
     }
@@ -327,15 +370,24 @@ mod tests {
     #[test]
     fn joins_list_items() {
         let n = parsed(json!({ "type": "list", "items": [{ "title": "a", "message": "1" }, { "title": "b", "message": "2" }] }));
-        assert_eq!(to_spec(&n, Linux, "S", None).body, "a - 1\nb - 2");
+        assert_eq!(to_spec(&n, Linux, "S", None, None).body, "a - 1\nb - 2");
     }
 
     #[test]
-    fn at_most_two_buttons_as_macos_actions_and_none_elsewhere() {
+    fn at_most_two_buttons_on_every_platform() {
         let n = parsed(json!({ "buttons": [{ "title": "Yes" }, { "title": "No" }, { "title": "Maybe" }] }));
-        assert_eq!(to_spec(&n, Darwin, "S", None).actions, ["Yes", "No"]);
-        assert!(to_spec(&n, Win32, "S", None).actions.is_empty());
-        assert!(buttons_of(&n, Linux).is_empty());
+        for p in [Darwin, Win32, Linux] {
+            assert_eq!(to_spec(&n, p, "S", None, None).actions, ["Yes", "No"]);
+        }
+    }
+
+    #[test]
+    fn image_and_progress_reach_the_spec_only_for_their_type() {
+        let img = parsed(json!({ "type": "image", "imageUrl": "big.png" }));
+        assert_eq!(to_spec(&img, Linux, "S", None, Some("/x/big.png".into())).image.as_deref(), Some("/x/big.png"));
+        assert_eq!(to_spec(&parsed(json!({})), Linux, "S", None, Some("/x/big.png".into())).image, None);
+        let p = to_spec(&parsed(json!({ "type": "progress", "progress": 140 })), Linux, "S", None, None);
+        assert_eq!((p.progress, p.body.as_str()), (Some(100), "M\n100%"));
     }
 
     #[test]
@@ -343,7 +395,7 @@ mod tests {
         let n = parsed(json!({ "buttons": [{ "title": "a" }, { "title": "b" }, { "title": "c" }] }));
         assert_eq!(button_index(1, &n, Darwin), Some(1));
         assert_eq!(button_index(2, &n, Darwin), None);
-        assert_eq!(button_index(0, &n, Win32), None);
+        assert_eq!(button_index(0, &n, Win32), Some(0));
         assert_eq!(button_index(-1, &n, Darwin), None);
     }
 
@@ -390,6 +442,30 @@ mod tests {
         let last = out.drain();
         assert_eq!((last[0].name.as_str(), last[0].args.clone()), ("notifications.onClosed", vec![json!("a"), json!(true)]));
         assert_eq!(n.get_all("ext"), json!({}));
+    }
+
+    #[test]
+    fn create_checks_progress_and_list_items_and_resolves_the_image() {
+        let (mut n, _) = setup(Linux);
+        assert!(n.create("ext", &json!("p"), &opts(json!({ "type": "progress" }))).is_err());
+        assert!(n.create("ext", &json!("p"), &opts(json!({ "type": "progress", "progress": 101 }))).is_err());
+        assert!(n.create("ext", &json!("l"), &opts(json!({ "type": "list" }))).is_err());
+        assert!(n.create("ext", &json!("i"), &opts(json!({ "type": "image", "imageUrl": "bad.png" }))).is_err());
+        n.create("ext", &json!("i"), &opts(json!({ "type": "image", "imageUrl": "big.png" }))).unwrap();
+        assert_eq!(shows(&mut n)[0].1.image.as_deref(), Some("big.png"));
+    }
+
+    #[test]
+    fn a_permission_change_is_reported_once_to_extensions_with_the_permission() {
+        let (mut n, out) = setup(Linux);
+        out.set_holders("notifications", vec!["ext".into()]);
+        n.set_permission(true);
+        assert!(out.drain().is_empty());
+        n.set_permission(false);
+        n.set_permission(false);
+        let ev = out.drain();
+        assert_eq!((ev.len(), ev[0].name.as_str(), ev[0].args.clone()), (1, PERMISSION_EVENT, vec![json!("denied")]));
+        assert_eq!(n.call("ext", "notifications.getPermissionLevel", &[]).unwrap(), json!("denied"));
     }
 
     #[test]

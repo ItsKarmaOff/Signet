@@ -21,6 +21,7 @@ pub mod browser;
 pub mod errors;
 pub mod listeners;
 pub mod os;
+pub mod os_parse;
 pub mod prefmap;
 pub mod schema;
 
@@ -37,6 +38,7 @@ mod notifications;
 mod offscreen;
 mod permissions;
 mod power;
+mod proxy_error;
 mod public_suffix;
 mod runtime;
 mod scripting;

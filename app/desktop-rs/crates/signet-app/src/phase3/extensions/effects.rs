@@ -155,11 +155,10 @@ impl Core {
                 });
             }
             Effect::InstallFromStore { call_id, extension_id } => self.ext_store_install(&shared, call_id, extension_id),
-            Effect::Notification(n) => {
-                if let NotifEffect::Show { spec, .. } = n {
-                    std::thread::spawn(move || dialogs::notify(&spec.title, &spec.body));
-                }
-            }
+            Effect::Notification(n) => match n {
+                NotifEffect::Show { handle, spec } => super::os::notify::show(handle, spec),
+                NotifEffect::Close { handle } => super::os::notify::close(handle),
+            },
             Effect::ApplySetting(a) => self.ext_apply_setting(&a),
             Effect::SetActionIcon(_) | Effect::ActionChanged { .. } => shared.notify(),
             Effect::ActionStates(v) => {
@@ -463,7 +462,20 @@ impl Core {
                     signet_web::set_preference_json("webrtc.ip_handling_policy", &json!(policy));
                 }
             }
-            other => self.log(format!("extensions: setting {other} has no engine counterpart")),
+            other => {
+                // privacy, accessibility and font settings: engine preferences (a null value gives the default back)
+                let prefs = signet_extensions::api::prefmap::engine_prefs(other, &a.value);
+                if prefs.is_empty() {
+                    self.log(format!("extensions: setting {other} has no engine counterpart"));
+                }
+                for (pref, value) in prefs {
+                    let n = match value {
+                        Some(v) => signet_web::set_preference_json(&pref, &v),
+                        None => signet_web::clear_preference(&pref),
+                    };
+                    self.log(format!("extensions: preference {pref} set on {n} profile(s)"));
+                }
+            }
         }
     }
 

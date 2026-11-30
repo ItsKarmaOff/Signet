@@ -29,7 +29,7 @@
 "idle":{"members":{},"status":"implemented"},
 "instanceID":{"members":{},"status":"stub"},
 "management":{"members":{"createAppShortcut":{"status":"stub"},"generateAppForLink":{"status":"stub"},"get":{"status":"stub"},"getAll":{"status":"stub"},"getPermissionWarningsById":{"status":"stub"},"getPermissionWarningsByManifest":{"status":"stub"},"installReplacementWebApp":{"status":"stub"},"launchApp":{"status":"stub"},"setEnabled":{"status":"stub"},"setLaunchType":{"status":"stub"},"uninstall":{"status":"stub"},"uninstallSelf":{"status":"stub"}},"status":"partial"},
-"notifications":{"members":{"onButtonClicked":{"status":"stub"},"onClicked":{"status":"stub"},"onClosed":{"status":"stub"},"onPermissionLevelChanged":{"status":"stub"}},"status":"implemented"},
+"notifications":{"members":{},"status":"implemented"},
 "offscreen":{"members":{},"status":"implemented"},
 "omnibox":{"members":{},"status":"stub"},
 "pageAction":{"members":{},"status":"stub"},

@@ -1044,6 +1044,11 @@ impl ExtensionHost {
         self.os.set_backend(backend);
     }
 
+    /// The OS permission to show notifications changed.
+    pub fn notification_permission(&mut self, granted: bool) -> Vec<Effect> {
+        self.notifications.set_permission(granted);
+        self.pumped()
+    }
     pub fn notification_clicked(&mut self, handle: u64) -> Vec<Effect> {
         self.notifications.clicked(handle);
         self.pumped()
