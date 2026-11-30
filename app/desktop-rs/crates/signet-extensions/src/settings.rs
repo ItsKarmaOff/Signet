@@ -32,15 +32,17 @@ pub struct SettingDef {
     pub parse: Parser,
     /// The value has an effect in the engine (otherwise it is only stored and returned).
     pub applies: bool,
+    /// The platform can honour it. When not, it reads back its default as `not_controllable` and ignores writes.
+    pub controllable: bool,
 }
 
 /// `chrome.proxy.settings`: applied to the profile's proxy; the default is the system proxy.
 pub fn proxy_setting() -> SettingDef {
-    SettingDef { key: "proxy.settings".into(), permission: "proxy".into(), default_value: system_proxy(), parse: Box::new(parse_proxy_config), applies: true }
+    SettingDef { key: "proxy.settings".into(), permission: "proxy".into(), default_value: system_proxy(), parse: Box::new(parse_proxy_config), applies: true, controllable: true }
 }
 
-/// `chrome.privacy.*` settings. Only `network.webRTCIPHandlingPolicy` does something; the others store and return their
-/// value so an extension that reads or writes them keeps working.
+/// `chrome.privacy.*` settings. The ones with an engine preference (see `api::prefmap`) take effect; the others are
+/// `not_controllable`: they read back their default and ignore writes, as Chrome does for a feature the platform lacks.
 pub fn privacy_defs() -> Vec<SettingDef> {
     let mut defs = Vec::new();
     for (ns, list) in privacy_settings() {
@@ -56,9 +58,10 @@ pub fn privacy_defs() -> Vec<SettingDef> {
                         None => Err(ApiError::new(format!("Invalid value for argument 1. Property 'value': Value must be one of: [{}].", WEBRTC_POLICIES.join(", ")))),
                     }),
                     applies: true,
+                    controllable: true,
                 });
             } else {
-                let is_bool = default.is_boolean();
+                let (is_bool, controllable) = (default.is_boolean(), crate::api::prefmap::is_controllable(&key));
                 let ty = if is_bool { "boolean" } else { "string" };
                 defs.push(SettingDef {
                     key,
@@ -68,12 +71,29 @@ pub fn privacy_defs() -> Vec<SettingDef> {
                         let ok = if is_bool { v.is_boolean() } else { v.is_string() };
                         if ok { Ok(v.clone()) } else { Err(ApiError::new(format!("Invalid value for argument 1. Property 'value': Expected '{ty}'."))) }
                     }),
-                    applies: false,
+                    applies: controllable,
+                    controllable,
                 });
             }
         }
     }
     defs
+}
+
+/// `chrome.accessibilityFeatures.*`: on desktop only `animationPolicy` exists and it maps to a preference.
+pub fn accessibility_defs() -> Vec<SettingDef> {
+    let policies = ["allowed", "once", "none"];
+    vec![SettingDef {
+        key: "accessibilityFeatures.animationPolicy".into(),
+        permission: "accessibilityFeatures.read".into(),
+        default_value: json!("allowed"),
+        parse: Box::new(move |v| match v.as_str().filter(|s| policies.contains(s)) {
+            Some(_) => Ok(v.clone()),
+            None => Err(ApiError::new(format!("Invalid value for argument 1. Property 'value': Value must be one of: [{}].", policies.join(", ")))),
+        }),
+        applies: true,
+        controllable: true,
+    }]
 }
 
 /// A value to make effective in the engine.
@@ -157,6 +177,9 @@ impl ChromeSettings {
     }
 
     pub fn level_of(&self, key: &str, extension_id: &str) -> &'static str {
+        if self.def(key).is_ok_and(|d| !d.controllable) {
+            return "not_controllable";
+        }
         match self.controller_of(key) {
             None => "controllable_by_this_extension",
             Some(o) if o == extension_id => "controlled_by_this_extension",
@@ -171,6 +194,9 @@ impl ChromeSettings {
     pub fn set(&mut self, key: &str, extension_id: &str, details: &Value) -> ApiResult<()> {
         let def = self.def(key)?;
         let value = (def.parse)(details.get("value").unwrap_or(&Value::Null))?;
+        if !def.controllable {
+            return Ok(());
+        }
         self.change(key, extension_id, Some(Controller { extension_id: extension_id.to_string(), value }));
         Ok(())
     }
@@ -380,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn privacy_settings_validate_and_only_webrtc_applies() {
+    fn privacy_settings_validate_and_only_the_ones_with_a_preference_apply() {
         let dir = tempfile::tempdir().unwrap();
         let out = Arc::new(Outbox::new());
         let mut s = ChromeSettings::new(dir.path().join("p.json"), privacy_defs(), out);
@@ -389,7 +415,11 @@ mod tests {
         s.set(WEBRTC_KEY, "A", &json!({ "value": "disable_non_proxied_udp" })).unwrap();
         assert_eq!(s.take_applies().len(), 1);
         s.set("privacy.services.autofillEnabled", "A", &json!({ "value": false })).unwrap();
+        assert_eq!(s.take_applies().len(), 1);
+        // No engine preference: reads back its default, not controllable, writes are ignored.
+        s.set("privacy.services.hotwordSearchEnabled", "A", &json!({ "value": true })).unwrap();
         assert!(s.take_applies().is_empty());
+        assert_eq!(s.details("privacy.services.hotwordSearchEnabled", "A"), json!({ "value": false, "levelOfControl": "not_controllable", "incognitoSpecific": false }));
         assert!(s.set("privacy.services.autofillEnabled", "A", &json!({ "value": "x" })).is_err());
         assert_eq!(s.effective("privacy.websites.referrersEnabled"), json!(true));
     }

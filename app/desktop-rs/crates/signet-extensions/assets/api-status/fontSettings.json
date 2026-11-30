@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Mapped to webkit.webprefs.* preferences; whether a profile applies one depends on the engine registering it.",
   "members": {}
 }

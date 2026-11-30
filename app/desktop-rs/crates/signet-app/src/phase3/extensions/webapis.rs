@@ -128,6 +128,13 @@ fn net_event(s: &Shared, ev: &NetEvent) -> NetAnswer {
     let stage = Stage::ALL[ev.stage as usize];
     let mut req = build(s, ev);
     let Some(mut host) = s.host_within(Duration::from_millis(20)) else { return NetAnswer::Continue };
+    // A proxy failure is also `proxy.onProxyError`.
+    if let (Some(error), true) = (ev.error.as_deref(), matches!(stage, Stage::ErrorOccurred)) {
+        let fx = host.proxy_error(error, &ev.url);
+        if !fx.is_empty() {
+            s.web.effects(fx);
+        }
+    }
     let (step, fx) = host.web_request_stage(stage, &req);
     drop(host);
     let key = match step {

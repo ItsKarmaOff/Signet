@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Only animationPolicy exists on desktop; it maps to webkit.webprefs.animation_policy.",
   "members": {}
 }

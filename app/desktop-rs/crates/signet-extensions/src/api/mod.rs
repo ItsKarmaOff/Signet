@@ -20,6 +20,9 @@ use std::collections::HashMap;
 pub mod browser;
 pub mod errors;
 pub mod listeners;
+pub mod os;
+pub mod os_parse;
+pub mod prefmap;
 pub mod schema;
 pub mod tab_diff;
 pub mod tab_events;
@@ -30,12 +33,17 @@ mod action;
 mod alarms;
 mod data;
 mod dnr;
+mod font_settings;
+mod idle;
 mod internal;
 mod management;
 mod menus;
 mod notifications;
 mod offscreen;
 mod permissions;
+mod power;
+mod proxy_error;
+mod public_suffix;
 mod runtime;
 mod scripting;
 mod settings;
@@ -43,7 +51,9 @@ mod storage;
 #[cfg(test)]
 mod tab_api_tests;
 mod tab_groups;
+mod system;
 mod tabs;
+mod tts;
 mod web;
 mod windows;
 
@@ -117,6 +127,12 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &menus::Commands,
         &menus::ContextMenus,
         &notifications::Notifications,
+        &idle::Idle,
+        &power::Power,
+        &system::System,
+        &tts::Tts,
+        &font_settings::FontSettingsApi,
+        &public_suffix::PublicSuffix,
         &action::Action("action"),
         &action::Action("browserAction"),
         &tabs::Tabs,
@@ -305,8 +321,14 @@ mod tests {
 
     /// What the page binder answers on its own (custom bindings, `fns['ns.member']`), without asking the host.
     fn client_side() -> HashSet<String> {
-        let js = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/api-custom-bindings.js")).expect("custom bindings");
-        regex::Regex::new(r"fns\['([A-Za-z.]+)'\]").expect("regex").captures_iter(&js).map(|c| c[1].to_string()).collect()
+        let re = regex::Regex::new(r"fns\['([A-Za-z.]+)'\]").expect("regex");
+        ["assets/api-custom-bindings.js", "assets/api-os-bindings.js"]
+            .iter()
+            .flat_map(|f| {
+                let js = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).expect("custom bindings");
+                re.captures_iter(&js).map(|c| c[1].to_string()).collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// One source of truth for "what is implemented": the registered namespaces (plus the binder's own members). The

@@ -23,6 +23,7 @@ mod events;
 mod files;
 mod isolation;
 mod ops_tabs;
+mod os;
 mod popup;
 mod scripting;
 mod shared;
@@ -105,7 +106,8 @@ pub(super) fn startup(core: &mut Core) {
     cfg.locale = if core.locale() == signet_core::i18n::Locale::Fr { "fr-FR".into() } else { "en-US".into() };
     let keys = core.key_table.clone();
     cfg.signet_keys = Arc::new(move || keys.lock().map(|t| t.iter().filter(|(_, v)| !v.starts_with("ext:")).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default());
-    let host = ExtensionHost::new(cfg);
+    let mut host = ExtensionHost::new(cfg);
+    host.set_os_backend(os::backend());
     let shared = Arc::new(Shared::new(host));
     wire::install(&shared);
     isolation::install(&shared, &core.data_dir);

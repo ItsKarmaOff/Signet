@@ -1,5 +1,5 @@
 {
   "status": "partial",
-  "notes": "",
+  "notes": "settings and onProxyError. Proxy auth and PAC errors reach onProxyError only when the engine reports them.",
   "members": {}
 }

@@ -31,7 +31,7 @@ use crate::permissions::{describe_manifest, PermEvent, PermissionGrants, Permiss
 use crate::registry::{ExtensionInfo, ExtensionRegistry, Installed, Source};
 use crate::router::{EventRouter, RouterAction};
 use crate::schedule::Alarms;
-use crate::settings::{privacy_defs, proxy_setting, Apply, ChromeSettings};
+use crate::settings::{accessibility_defs, privacy_defs, proxy_setting, Apply, ChromeSettings};
 use crate::storage::ExtensionStorage;
 use crate::tabs::{TabHost, TabsExtras};
 use crate::unpacked::Unpacked;
@@ -47,7 +47,21 @@ pub use web::{NavEvent, WebApis, WebEffect};
 pub(crate) mod data_calls;
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
-const WATCHED_PERMISSIONS: [&str; 6] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads"];
+const WATCHED_PERMISSIONS: [&str; 13] = [
+    "proxy",
+    "privacy",
+    "webNavigation",
+    "webRequest",
+    "webRequestAuthProvider",
+    "downloads",
+    "idle",
+    "tts",
+    "fontSettings",
+    "system.display",
+    "system.storage",
+    "accessibilityFeatures.read",
+    "notifications",
+];
 
 pub struct HostConfig {
     /// Data folder of the app (`Signet GPUI/`): extensions, storage and state files live under it.
@@ -247,6 +261,8 @@ pub struct ExtensionHost {
     pub(crate) actions: ActionStates,
     pub(crate) action_model: ActionModel,
     pub(crate) notifications: ExtensionNotifications,
+    /// idle, power, system.*, tts and fontSettings: the OS behind them is `set_os_backend`.
+    pub(crate) os: crate::api::os::OsHub,
     pub(crate) navigation: NavigationExtras,
     pub(crate) web: WebApis,
     pub(crate) tabs_extras: TabsExtras,
@@ -299,6 +315,7 @@ impl ExtensionHost {
 
         let mut defs = vec![proxy_setting()];
         defs.extend(privacy_defs());
+        defs.extend(accessibility_defs());
         let settings = ChromeSettings::new(data.join("extension-settings.json"), defs, emitter.clone());
 
         let mut dnr = DnrEngine::new(crate::dnr::DnrStore::new(data.join("extension-dnr.json")));
@@ -345,6 +362,7 @@ impl ExtensionHost {
             actions: ActionStates::new(),
             action_model: ActionModel::new(),
             notifications,
+            os: crate::api::os::OsHub::new(emitter.clone(), &data),
             navigation: NavigationExtras::new(emitter.clone()),
             web: WebApis::new(emitter.clone(), &data),
             tabs_extras: TabsExtras::default(),
@@ -445,6 +463,7 @@ impl ExtensionHost {
         self.commands.register(id, &item.name, &raw);
         self.menus.restore(id);
         self.settings.reapply(id);
+        self.os.fonts.reapply(id);
         self.alarms.scheduler.activate(id);
         self.storage.set_unlimited(id, item.manifest.permissions.iter().any(|p| p == "unlimitedStorage"));
         self.dnr.add_extension(id, &item.dir, &item.version, &raw);
@@ -464,6 +483,7 @@ impl ExtensionHost {
         }
         self.commands.unregister(id);
         self.notifications.unload(id);
+        self.os.forget_extension(id);
         self.tabs_extras.forget_extension(id);
         self.actions.forget_extension(id);
         self.action_model.forget_extension(id);
@@ -488,6 +508,7 @@ impl ExtensionHost {
     fn forget_data(&mut self, id: &str) {
         self.menus.unload(id);
         self.settings.release(id);
+        self.os.fonts.release(id);
         self.dnr.store.remove(id);
         self.grants.drop_extension(id);
         self.alarms.scheduler.remove(id);
@@ -1026,6 +1047,16 @@ impl ExtensionHost {
         vec![reply(call_id, result)]
     }
 
+    /// The platform layer for idle, power, system.*, tts and fontSettings (the host starts with none).
+    pub fn set_os_backend(&mut self, backend: Arc<dyn crate::api::os::OsBackend>) {
+        self.os.set_backend(backend);
+    }
+
+    /// The OS permission to show notifications changed.
+    pub fn notification_permission(&mut self, granted: bool) -> Vec<Effect> {
+        self.notifications.set_permission(granted);
+        self.pumped()
+    }
     pub fn notification_clicked(&mut self, handle: u64) -> Vec<Effect> {
         self.notifications.clicked(handle);
         self.pumped()
@@ -1075,6 +1106,7 @@ impl ExtensionHost {
             fx.extend(self.reload_unpacked(&path));
         }
         self.web_tick(now, &mut fx);
+        self.os.tick(now);
         self.flush_due();
         self.pump(&mut fx);
         fx
@@ -1096,6 +1128,7 @@ impl ExtensionHost {
         self.alarms.flush();
         self.grants.flush();
         self.settings.flush();
+        self.os.fonts.flush();
         self.dnr.store.flush();
         self.menus.flush();
         self.scripts.flush();
@@ -1131,6 +1164,9 @@ impl ExtensionHost {
                 fx.extend(self.events.emit(e).into_iter().map(Effect::Router));
             }
             for a in self.settings.take_applies() {
+                fx.push(Effect::ApplySetting(a));
+            }
+            for a in self.os.fonts.take_applies() {
                 fx.push(Effect::ApplySetting(a));
             }
             for n in self.notifications.take_effects() {

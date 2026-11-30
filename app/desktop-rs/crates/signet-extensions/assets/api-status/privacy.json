@@ -1,5 +1,5 @@
 {
-  "status": "partial",
-  "notes": "Only network.webRTCIPHandlingPolicy reaches the engine.",
+  "status": "implemented",
+  "notes": "Settings with an engine preference take effect (see api/prefmap.rs); the others read their default and report not_controllable.",
   "members": {}
 }

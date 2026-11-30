@@ -294,8 +294,23 @@ impl Core {
         self.ext_expire_relay();
         let fx = shared.host().tick();
         self.ext_apply(fx);
+        self.ext_notification_reports(&shared);
         self.ext_diff_tabs(&shared);
         self.ext_popup_tick();
+    }
+
+    /// Clicks, button presses and closures the notification threads queued.
+    fn ext_notification_reports(&mut self, shared: &Arc<Shared>) {
+        use super::os::notify::{take_reports, Report};
+        for r in take_reports() {
+            let fx = match r {
+                Report::Clicked(h) => shared.host().notification_clicked(h),
+                Report::Button(h, i) => shared.host().notification_action(h, i as i64),
+                Report::Closed(h) => shared.host().notification_closed(h),
+                Report::Permission(granted) => shared.host().notification_permission(granted),
+            };
+            self.ext_apply(fx);
+        }
     }
 
     fn ext_expire_wakes(&mut self, shared: &Arc<Shared>) {

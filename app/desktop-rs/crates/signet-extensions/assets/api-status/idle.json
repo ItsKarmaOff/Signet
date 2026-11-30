@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "OS input clock (IOKit on macOS, GetLastInputInfo on Windows, XScreenSaver or logind on Linux); locked from the session state. getAutoLockDelay is ChromeOS only.",
   "members": {}
 }

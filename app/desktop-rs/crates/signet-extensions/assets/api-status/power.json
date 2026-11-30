@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Strongest request wins, released when the extension unloads. IOPMAssertion on macOS, SetThreadExecutionState on Windows, logind inhibit on Linux. reportActivity is ChromeOS only.",
   "members": {}
 }

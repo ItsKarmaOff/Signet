@@ -1,22 +1,5 @@
 {
   "status": "implemented",
-  "notes": "Only title and body reach the OS; click events are never reported.",
-  "members": {
-    "onClicked": {
-      "status": "stub",
-      "notes": "The app never reports clicks."
-    },
-    "onButtonClicked": {
-      "status": "stub",
-      "notes": "The app never reports clicks."
-    },
-    "onClosed": {
-      "status": "stub",
-      "notes": "The app never reports clicks."
-    },
-    "onPermissionLevelChanged": {
-      "status": "stub",
-      "notes": "The app never reports clicks."
-    }
-  }
+  "notes": "Native notifications through notify-rust (macOS notification center, Windows toasts, freedesktop D-Bus) with title, message, contextMessage, iconUrl, imageUrl, list items, progress (shown as a percentage), at most two buttons, requireInteraction, silent and priority. clear closes the notification on Linux only; macOS and Windows keep it until the user dismisses it.",
+  "members": {}
 }
