@@ -31,6 +31,7 @@ pub mod contentscripts;
 pub mod scripting;
 pub mod userscripts;
 pub mod messaging;
+pub mod native_messaging;
 pub mod host;
 pub mod assets;
 pub mod context_kind;
