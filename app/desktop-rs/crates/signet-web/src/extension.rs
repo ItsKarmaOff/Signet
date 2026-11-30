@@ -320,3 +320,20 @@ pub fn set_preference_json(name: &str, value: &serde_json::Value) -> usize {
     let contexts: Vec<RequestContext> = crate::runtime::with_state(|st| st.contexts.values().cloned().collect()).unwrap_or_default();
     contexts.iter().filter(|c| set_on(c, name, value)).count()
 }
+
+/// Gives a preference its default back on every profile and stops applying it to the profiles created later. Main
+/// thread. Returns how many existing profiles accepted it.
+pub fn clear_preference(name: &str) -> usize {
+    crate::runtime::assert_main_thread();
+    if let Ok(mut p) = PREFS.lock() {
+        p.retain(|(n, _)| n != name);
+    }
+    let contexts: Vec<RequestContext> = crate::runtime::with_state(|st| st.contexts.values().cloned().collect()).unwrap_or_default();
+    contexts
+        .iter()
+        .filter(|c| {
+            let mut err = CefString::default();
+            c.set_preference(Some(&CefString::from(name)), None, Some(&mut err)) == 1
+        })
+        .count()
+}

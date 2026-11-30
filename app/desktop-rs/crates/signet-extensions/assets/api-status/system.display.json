@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "getInfo, getDisplayLayout and onDisplayChanged. The setters and calibration calls answer \"Not implemented\" like desktop Chrome.",
   "members": {}
 }

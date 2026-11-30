@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Cumulative times per logical processor; temperatures are always empty.",
   "members": {}
 }

@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Mounted volumes; onAttached and onDetached report removable media. getAvailableCapacity is not in the Chrome schema this build follows.",
   "members": {}
 }

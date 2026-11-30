@@ -7049,10 +7049,12 @@ name = "signet-extensions"
 version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
+ "idna",
  "notify",
  "p256",
  "percent-encoding",
  "png 0.17.16",
+ "psl",
  "regex",
  "rsa",
  "serde",

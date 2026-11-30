@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "OS engine: AVSpeechSynthesizer on macOS, SAPI on Windows, speech-dispatcher on Linux. Events start, end, word, sentence, error, pause, resume, interrupted and cancelled; marker is never sent. ttsEngine stays unsupported.",
   "members": {}
 }

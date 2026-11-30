@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Answered in the page from the Public Suffix List (assets/public-suffix.js); the host holds the same logic with the psl crate.",
   "members": {}
 }
