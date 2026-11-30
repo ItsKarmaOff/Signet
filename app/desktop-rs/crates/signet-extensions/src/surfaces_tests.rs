@@ -280,3 +280,30 @@ fn a_second_keyword_session_cancels_the_first_and_shared_keywords_go_to_the_firs
     assert!(events(&fx, "omnibox.onInputCancelled").is_empty(), "same extension: the session continues");
     assert_eq!(h.omnibox_keywords().len(), 1);
 }
+
+#[test]
+fn manifest_overrides_reach_the_app_as_pages_engines_and_handlers() {
+    let d = tempfile::tempdir().expect("tempdir");
+    let mut h = host(d.path());
+    let id = ext(
+        &mut h,
+        d.path(),
+        json!({
+            "chrome_url_overrides": { "history": "history.html" },
+            "chrome_settings_overrides": { "search_provider": { "name": "Ex", "keyword": "ex", "search_url": "https://ex.example/?q={searchTerms}", "suggest_url": "https://ex.example/s?q={searchTerms}", "is_default": true } },
+            "protocol_handlers": [{ "protocol": "web+ex", "name": "Ex", "uriTemplate": "https://ex.example/open?u=%s" }],
+            "homepage_url": "https://ex.example/home"
+        }),
+    );
+    assert_eq!(h.url_override("history"), Some(format!("chrome-extension://{id}/history.html")));
+    assert_eq!(h.url_override("newtab"), None);
+    let engines = h.search_engines();
+    assert_eq!(engines.len(), 1);
+    assert_eq!((engines[0].keyword.as_str(), engines[0].template.as_str()), ("ex", "https://ex.example/?q=%s"));
+    assert_eq!(engines[0].suggest.as_deref(), Some("https://ex.example/s?q=%s"));
+    assert_eq!(engines[0].id, format!("custom-{id}"));
+    assert_eq!(h.protocol_handler_url("web+ex:thing").as_deref(), Some("https://ex.example/open?u=web%2Bex%3Athing"));
+    assert_eq!(h.protocol_handler_url("mailto:a@b.c"), None);
+    assert_eq!(h.protocol_handler_url("no scheme"), None);
+    assert_eq!(h.infos()[0].homepage_url.as_deref(), Some("https://ex.example/home"));
+}

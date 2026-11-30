@@ -58,6 +58,9 @@ pub struct ExtensionInfo {
     pub commands: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unpacked: Option<UnpackedInfo>,
+    /// The manifest's `homepage_url` (http or https), linked from Settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub homepage_url: Option<String>,
 }
 
 pub struct ExtensionRegistry {
@@ -226,6 +229,7 @@ impl ExtensionRegistry {
                 has_action: i.manifest.has_action(),
                 commands: commands.get(&i.id).cloned(),
                 unpacked: if i.source == Source::Unpacked { unpacked(&i.id) } else { None },
+                homepage_url: crate::manifest_ui::UiManifest::parse(&i.manifest.raw).homepage_url,
             })
             .collect();
         out.extend(failed.into_iter().map(|(name, u)| ExtensionInfo { name, unpacked: Some(u), ..Default::default() }));

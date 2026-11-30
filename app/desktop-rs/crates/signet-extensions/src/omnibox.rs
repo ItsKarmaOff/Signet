@@ -103,6 +103,9 @@ pub fn parse_suggestions(list: &Value) -> Vec<Suggestion> {
 
 pub const MAX_SUGGESTIONS: usize = 5;
 
+/// Prefix of the command bar actions that stand for omnibox rows (`ext-omnibox:<content>`).
+pub const ACTION_PREFIX: &str = "ext-omnibox:";
+
 /// How the user chose the row (`omnibox.OnInputEnteredDisposition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {

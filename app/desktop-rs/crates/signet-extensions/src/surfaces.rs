@@ -147,6 +147,17 @@ pub struct OmniboxRow {
     pub is_default: bool,
 }
 
+/// A search engine an extension provides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtensionEngine {
+    pub id: String,
+    pub name: String,
+    pub keyword: String,
+    /// Address with `%s`.
+    pub template: String,
+    pub suggest: Option<String>,
+}
+
 /// What a click on an extension's button does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ButtonClick {
@@ -175,6 +186,53 @@ impl ExtensionHost {
 
     pub(crate) fn ui_manifest(&self, ext: &str) -> UiManifest {
         self.registry.get(ext).map(|i| UiManifest::parse(&i.manifest.raw)).unwrap_or_default()
+    }
+
+    // ---------------------------------------------------------------- manifest overrides
+
+    /// Loaded extensions with their UI manifest keys, in registry order.
+    fn ui_manifests(&self) -> Vec<(String, UiManifest)> {
+        self.registry.enabled().filter(|i| self.active.contains(&i.id)).map(|i| (i.id.clone(), UiManifest::parse(&i.manifest.raw))).collect()
+    }
+
+    /// Page of an extension that replaces a Signet page (`history`, `newtab` or `bookmarks`), as a full URL. The first
+    /// loaded extension that declares it wins.
+    pub fn url_override(&self, kind: &str) -> Option<String> {
+        self.ui_manifests().into_iter().find_map(|(id, m)| {
+            let o = &m.overrides;
+            let path = match kind {
+                "history" => o.history.clone(),
+                "newtab" => o.newtab.clone(),
+                "bookmarks" => o.bookmarks.clone(),
+                _ => None,
+            }?;
+            Some(format!("chrome-extension://{id}/{path}"))
+        })
+    }
+
+    /// Where `target` (an address whose scheme an extension registered with `protocol_handlers`) goes instead.
+    pub fn protocol_handler_url(&self, target: &str) -> Option<String> {
+        let scheme = target.split_once(':').map(|(s, _)| s.to_ascii_lowercase())?;
+        self.ui_manifests().into_iter().flat_map(|(_, m)| m.protocol_handlers).find(|h| h.protocol == scheme).map(|h| crate::manifest_ui::handler_url(&h, target))
+    }
+
+    /// Search engines the extensions provide (`chrome_settings_overrides.search_provider`), as command bar keyword engines.
+    pub fn search_engines(&self) -> Vec<ExtensionEngine> {
+        self.ui_manifests()
+            .into_iter()
+            .filter_map(|(id, m)| {
+                let p = m.search_provider?;
+                let keyword = p.keyword.trim().to_lowercase();
+                (!keyword.is_empty() && !keyword.contains(char::is_whitespace)).then(|| ExtensionEngine {
+                    // `custom-` plus the extension id (lowercase letters) is a valid custom engine id.
+                    id: format!("custom-{id}"),
+                    name: p.name.clone(),
+                    keyword,
+                    template: p.search_url.replace("{searchTerms}", "%s"),
+                    suggest: p.suggest_url.as_ref().map(|u| u.replace("{searchTerms}", "%s")),
+                })
+            })
+            .collect()
     }
 
     // ---------------------------------------------------------------- toolbar button
@@ -214,6 +272,16 @@ impl ExtensionHost {
 
     // ---------------------------------------------------------------- side panel
 
+    /// Does `url` (a page of the extension) show one of its side panel pages while its panel is open?
+    pub(crate) fn ui_is_side_panel_page(&self, ext: &str, url: &str) -> bool {
+        if !self.ui.side.open_state().is_some_and(|o| o.ext == ext) {
+            return false;
+        }
+        let Some(rest) = url.strip_prefix(&format!("chrome-extension://{ext}/")) else { return false };
+        let path = rest.split(['?', '#']).next().unwrap_or("");
+        self.ui.side.knows_path(ext, path, self.side_default(ext).as_deref())
+    }
+
     fn side_default(&self, ext: &str) -> Option<String> {
         self.ui_manifest(ext).side_panel_default_path
     }
@@ -225,6 +293,11 @@ impl ExtensionHost {
         } else {
             self.ui.side.open(ext, Scope::Window);
         }
+    }
+
+    /// Extension whose panel is open (shown or waiting for its tab).
+    pub fn side_panel_open_extension(&self) -> Option<String> {
+        self.ui.side.open_state().map(|o| o.ext.clone())
     }
 
     /// The user closed the panel in the sidebar area.
@@ -342,6 +415,11 @@ impl ExtensionHost {
         rows.push(OmniboxRow { content: s.text.clone(), description: omnibox::parse_description(&default), deletable: false, is_default: true });
         rows.extend(s.suggestions.iter().map(|r: &Suggestion| OmniboxRow { content: r.content.clone(), description: r.description.clone(), deletable: r.deletable, is_default: false }));
         Some(OmniboxView { ext: s.ext.clone(), ext_name: self.registry.get(&s.ext).map(|i| i.name.clone()).unwrap_or_default(), rows })
+    }
+
+    /// The extension in keyword mode and the text typed after its keyword.
+    pub fn omnibox_session(&self) -> Option<(String, String)> {
+        self.ui.omnibox.session().map(|s| (s.ext.clone(), s.text.clone()))
     }
 
     /// True once after the keyword session, its rows or a default suggestion changed.

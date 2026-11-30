@@ -40,6 +40,9 @@ pub struct ExtensionInfo {
     /// Unpacked extension, loaded from a folder (empty id if it could not be loaded).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unpacked: Option<UnpackedInfo>,
+    /// The manifest's `homepage_url` (http or https), linked from Settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub homepage_url: Option<String>,
 }
 
 /// Blocked-request counts shown on extension buttons: tab id, then extension id, then count (always above 0).

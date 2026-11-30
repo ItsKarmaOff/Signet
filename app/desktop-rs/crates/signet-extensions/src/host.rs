@@ -1404,6 +1404,9 @@ impl ExtensionHost {
         if popup.as_deref() == Some(ctx.url.split(['?', '#']).next().unwrap_or("")) {
             return Some(PageType::Popup);
         }
+        if self.ui_is_side_panel_page(ext, &ctx.url) {
+            return Some(PageType::SidePanel);
+        }
         Some(PageType::Tab)
     }
 

@@ -46,6 +46,7 @@ pub mod bookmarks;
 pub mod sessions;
 pub mod reading_list;
 pub mod data_exec;
+pub mod favicon;
 pub mod manifest_ui;
 pub mod omnibox;
 pub mod sidepanel;

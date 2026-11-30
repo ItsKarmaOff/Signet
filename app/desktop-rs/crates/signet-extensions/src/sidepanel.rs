@@ -96,6 +96,14 @@ impl SidePanels {
         }
     }
 
+    /// Is `path` a panel page of `ext` (manifest default or a path given to `setOptions`)? Used to tell the panel's page
+    /// from a tab showing the same extension page.
+    pub fn knows_path(&self, ext: &str, path: &str, manifest_default: Option<&str>) -> bool {
+        let path = path.trim_start_matches('/');
+        let own = |o: &PanelOptions| o.path.as_deref() == Some(path);
+        manifest_default == Some(path) || self.global.get(ext).is_some_and(own) || self.tabs.get(ext).is_some_and(|t| t.values().any(own))
+    }
+
     pub fn set_behavior(&mut self, ext: &str, open_on_action_click: bool) {
         self.open_on_action.insert(ext.to_string(), open_on_action_click);
     }
