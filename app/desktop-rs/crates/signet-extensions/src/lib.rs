@@ -1,4 +1,5 @@
 //! signet-extensions: see app/desktop-rs/PORTING.md and README.md.
+pub mod api;
 pub mod common;
 pub mod permissions;
 pub mod urlmatch;

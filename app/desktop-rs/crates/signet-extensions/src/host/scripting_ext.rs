@@ -11,16 +11,16 @@ enum ScriptOpKind {
     Remove(String),
 }
 
-impl ExtensionHost {
-    pub(super) fn register_scripting_methods(&mut self) {
-        for m in ["executeScript", "insertCSS", "removeCSS", "registerContentScripts", "getRegisteredContentScripts", "updateContentScripts", "unregisterContentScripts"] {
-            self.table.register(&["scripting"], &format!("scripting.{m}"));
-        }
-        for m in ["register", "getScripts", "update", "unregister", "configureWorld", "getWorldConfigurations", "resetWorldConfiguration", "execute"] {
-            self.table.register(&["userScripts"], &format!("userScripts.{m}"));
-        }
-    }
+/// Methods of `chrome.scripting` and `chrome.userScripts`.
+pub(crate) fn methods_of(ns: &str) -> Vec<String> {
+    let list: &[&str] = match ns {
+        "scripting" => &["executeScript", "insertCSS", "removeCSS", "registerContentScripts", "getRegisteredContentScripts", "updateContentScripts", "unregisterContentScripts"],
+        _ => &["register", "getScripts", "update", "unregister", "configureWorld", "getWorldConfigurations", "resetWorldConfiguration", "execute"],
+    };
+    list.iter().map(|m| format!("{ns}.{m}")).collect()
+}
 
+impl ExtensionHost {
     /// Queues a job for the app. `None` is returned when it was queued (the answer comes with `script_finished`).
     fn queue_script_job(&mut self, call_id: u64, ext: &str, access: &Access, tabs: &dyn TabHost, parsed: ApiResult<(scripting::Target, ScriptOpKind)>, fx: &mut Vec<Effect>) -> Option<CrxResult> {
         let (target, kind) = match parsed {
@@ -41,7 +41,7 @@ impl ExtensionHost {
     }
 
     /// `scripting.*` and `userScripts.*`. Calls that touch pages answer later through `script_finished`.
-    pub(super) fn scripting_call(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value, tabs: &dyn TabHost, fx: &mut Vec<Effect>) -> Option<CrxResult> {
+    pub(crate) fn scripting_call(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value, tabs: &dyn TabHost, fx: &mut Vec<Effect>) -> Option<CrxResult> {
         let ext = call.extension_id.as_str();
         let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
         let Some(dir) = self.registry.get(ext).map(|i| i.dir.clone()) else { return Some(CrxResult::err("Extension is not loaded.")) };
@@ -124,16 +124,10 @@ mod tests {
         fn active_tab(&self, _: Option<i64>) -> Option<crate::tabs::TabInfo> {
             self.tab(7)
         }
-        fn capture(&self, _: i64, _: &str, _: i64) -> Result<String, String> {
-            Err(String::new())
-        }
         fn insert_css(&self, _: i64, _: &str, _: &str) -> Result<String, String> {
             Err(String::new())
         }
         fn remove_css(&self, _: i64, _: &str) {}
-        fn page_language(&self, _: i64) -> Result<String, String> {
-            Err(String::new())
-        }
         fn activate_at(&self, _: i64, _: Option<i64>) -> Option<Value> {
             None
         }

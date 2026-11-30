@@ -11,26 +11,27 @@
 //! and carries out the returned [`Effect`]s. `call` may block on [`TabHost`] (screenshots...): do not call it on the UI
 //! thread.
 
-use crate::action::{set_icon, ActionModel, ActionStates, IconUpdate};
+use crate::action::{ActionModel, ActionStates, IconUpdate};
 use crate::auth::{AuthOutcome, Handled, ProxyAuthBroker, ProxyChallenge};
 use crate::commands::{CommandBinding, CommandPlatform, CommandRun, CommandsDeps, ExtensionCommands};
-use crate::common::{ApiContext, ApiError, ApiResult, ContextKind, CrxResult, Emitter, Outbox};
+use crate::api::browser::{BrowserOp, Pending};
+use crate::api::listeners::ListenerRegistry;
+use crate::common::{ApiContext, ApiResult, CrxResult, Emitter, Outbox};
 use crate::contentscripts::{scripts_for, FrameContext};
 use crate::contextmenus::{contexts_of, ContextMenus, MenuNode, MenuTarget, ACTION_CONTEXTS};
-use crate::contexts::{background_context, filter_contexts, page_context, ExtensionContext, Offscreen, StubRegistry};
+use crate::contexts::{Offscreen, StubRegistry};
 use crate::crx::{install_crx, install_from_store, is_store_url, update_from_store, CrxError, Fetcher};
 use crate::dnr::PersistedStore;
 use crate::dnr_engine::{ActionCounts, DnrEngine, DnrEvent, GrantSource, RequestDetails, RequestOutcome};
 use crate::manifest::{BackgroundEntry, Manifest, RunAt};
-use crate::messaging::{Delivery, Kind, Messaging, MsgContext, Target};
+use crate::messaging::{Delivery, Messaging, MsgContext};
 use crate::navigation::{FrameInfo, NavigationExtras};
 use crate::notifications::{ExtensionNotifications, NotifEffect};
 use crate::permissions::{describe_manifest, PermEvent, PermissionGrants, PermissionLine, PermissionSet};
 use crate::registry::{ExtensionInfo, ExtensionRegistry, Installed, Source};
-use crate::router::{check_call, EventRouter, PermissionTable, RouterAction};
+use crate::router::{EventRouter, RouterAction};
 use crate::schedule::Alarms;
 use crate::settings::{privacy_defs, proxy_setting, Apply, ChromeSettings};
-use crate::shared::{AUTH_LISTENERS_METHOD, AUTH_RESPONSE_METHOD, INSTALLED_METHOD};
 use crate::storage::ExtensionStorage;
 use crate::tabs::{TabHost, TabsExtras};
 use crate::unpacked::Unpacked;
@@ -40,10 +41,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-mod scripting_ext;
-mod web;
+pub(crate) mod scripting_ext;
+pub(crate) mod web;
 pub use web::{NavEvent, WebApis, WebEffect};
-mod data_calls;
+pub(crate) mod data_calls;
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
 const WATCHED_PERMISSIONS: [&str; 6] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads"];
@@ -61,6 +62,14 @@ pub struct HostConfig {
     pub prodversion: String,
     /// Milliseconds since the epoch.
     pub now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Pages build `chrome` with the schema driven binder, which sends full arity arguments and reports listeners.
+    /// `SIGNET_API_BINDER=0` brings back the old installer for one release.
+    pub api_binder: bool,
+}
+
+/// `SIGNET_API_BINDER=0` (or `false`) switches the binder off.
+pub fn binder_default() -> bool {
+    !matches!(std::env::var("SIGNET_API_BINDER").as_deref(), Ok("0") | Ok("false"))
 }
 
 impl HostConfig {
@@ -73,6 +82,7 @@ impl HostConfig {
             signet_keys: Arc::new(HashMap::new),
             prodversion: crate::crx::DEFAULT_PRODVERSION.into(),
             now_ms: Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)),
+            api_binder: binder_default(),
         }
     }
 }
@@ -129,9 +139,9 @@ pub enum Effect {
     /// Open a hidden page for `chrome.offscreen`; report with `offscreen_loaded` / `offscreen_failed`.
     OffscreenOpen { extension_id: String, url: String },
     OffscreenClose { page_id: i64 },
-    /// A tab action the host cannot do itself (`create`, `update`, `remove`, `reload`, `executeScript`...): do it, then
-    /// call `tab_action_done(call_id, result)`.
-    TabAction { call_id: u64, extension_id: String, method: String, args: Vec<Value> },
+    /// A browser operation the host cannot do itself (open a tab, take a screenshot, read the history...): do it, then
+    /// call `browser_done(call_id, result)`.
+    Browser { call_id: u64, extension_id: String, op: BrowserOp },
     /// Run a `chrome.scripting` / `chrome.userScripts` job in the frames of a tab, then call `script_finished(call_id, ...)`.
     Scripting { call_id: u64, job: Box<crate::scripting::ScriptJob> },
     /// Open the extension's options page in a tab.
@@ -217,51 +227,53 @@ fn reply(call_id: u64, result: CrxResult) -> Effect {
 }
 
 pub struct ExtensionHost {
-    cfg: HostConfig,
+    pub(crate) cfg: HostConfig,
     pub registry: ExtensionRegistry,
     pub unpacked: Unpacked,
-    unpacked_paths: Vec<String>,
-    pinned: Vec<String>,
-    order: Vec<String>,
-    out: Arc<Outbox>,
-    shared: Arc<Mutex<Shared>>,
-    table: PermissionTable,
-    events: EventRouter,
-    grants: PermissionGrants,
-    alarms: Alarms,
-    settings: ChromeSettings,
+    pub(crate) unpacked_paths: Vec<String>,
+    pub(crate) pinned: Vec<String>,
+    pub(crate) order: Vec<String>,
+    pub(crate) out: Arc<Outbox>,
+    pub(crate) shared: Arc<Mutex<Shared>>,
+    pub(crate) apis: crate::api::Registry,
+    pub(crate) listeners: ListenerRegistry,
+    pub(crate) events: EventRouter,
+    pub(crate) grants: PermissionGrants,
+    pub(crate) alarms: Alarms,
+    pub(crate) settings: ChromeSettings,
     pub dnr: DnrEngine,
-    menus: ContextMenus,
-    commands: ExtensionCommands,
-    actions: ActionStates,
-    action_model: ActionModel,
-    notifications: ExtensionNotifications,
-    navigation: NavigationExtras,
-    web: WebApis,
-    tabs_extras: TabsExtras,
-    storage: ExtensionStorage,
-    offscreen: Offscreen,
-    auth: ProxyAuthBroker,
-    messaging: Messaging,
-    stubs: StubRegistry,
-    uninstall_urls: HashMap<String, String>,
+    pub(crate) menus: ContextMenus,
+    pub(crate) commands: ExtensionCommands,
+    pub(crate) actions: ActionStates,
+    pub(crate) action_model: ActionModel,
+    pub(crate) notifications: ExtensionNotifications,
+    pub(crate) navigation: NavigationExtras,
+    pub(crate) web: WebApis,
+    pub(crate) tabs_extras: TabsExtras,
+    pub(crate) storage: ExtensionStorage,
+    pub(crate) offscreen: Offscreen,
+    pub(crate) auth: ProxyAuthBroker,
+    pub(crate) messaging: Messaging,
+    pub(crate) stubs: StubRegistry,
+    pub(crate) uninstall_urls: HashMap<String, String>,
     /// Calls waiting for an answer.
-    perm_calls: HashMap<u64, u64>,
-    offscreen_calls: HashMap<String, u64>,
-    tab_calls: HashSet<u64>,
+    pub(crate) perm_calls: HashMap<u64, u64>,
+    pub(crate) offscreen_calls: HashMap<String, u64>,
+    /// Browser operations in flight: call id to how the answer becomes the reply.
+    pub(crate) browser_calls: HashMap<u64, Pending>,
     /// Scripting jobs in flight: call id to whether it answers with injection results.
-    script_calls: HashMap<u64, bool>,
-    scripts: crate::scripting::Scripts,
+    pub(crate) script_calls: HashMap<u64, bool>,
+    pub(crate) scripts: crate::scripting::Scripts,
     /// Extensions currently loaded in the engine.
-    active: HashSet<String>,
-    install_ticket: u64,
-    install_prompts: HashMap<u64, (u64, String)>,
-    approved_installs: HashSet<String>,
+    pub(crate) active: HashSet<String>,
+    pub(crate) install_ticket: u64,
+    pub(crate) install_prompts: HashMap<u64, (u64, String)>,
+    pub(crate) approved_installs: HashSet<String>,
     /// `completeInstall` calls in flight: call id -> extension id (to pin the button once installed).
-    store_installs: HashMap<u64, String>,
-    last_hooks: Vec<DnrEvent>,
-    last_commands_key: String,
-    data: data_calls::DataApis,
+    pub(crate) store_installs: HashMap<u64, String>,
+    pub(crate) last_hooks: Vec<DnrEvent>,
+    pub(crate) last_commands_key: String,
+    pub(crate) data: data_calls::DataApis,
 }
 
 impl ExtensionHost {
@@ -321,7 +333,8 @@ impl ExtensionHost {
             unpacked_paths: vec![],
             pinned: vec![],
             order: vec![],
-            table: PermissionTable::default(),
+            apis: crate::api::Registry::default(),
+            listeners: ListenerRegistry::persistent(data.join("extension-listeners.json")),
             events: EventRouter::new(),
             grants: PermissionGrants::new(data.join("extension-permissions.json"), emitter.clone()),
             alarms: Alarms::new(data.join("extension-alarms.json"), emitter.clone()),
@@ -343,7 +356,7 @@ impl ExtensionHost {
             uninstall_urls: HashMap::new(),
             perm_calls: HashMap::new(),
             offscreen_calls: HashMap::new(),
-            tab_calls: HashSet::new(),
+            browser_calls: HashMap::new(),
             script_calls: HashMap::new(),
             scripts: crate::scripting::Scripts::new(data.join("extension-scripts.json")),
             active: HashSet::new(),
@@ -358,78 +371,19 @@ impl ExtensionHost {
             shared,
             cfg,
         };
-        host.register_methods();
+        host.apis = crate::api::Registry::build(&host);
         host
     }
 
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         (self.cfg.now_ms)()
     }
 
     // ---------------------------------------------------------------- method table
 
-    fn register_methods(&mut self) {
-        let t = &mut self.table;
-        for m in ["create", "get", "getAll", "clear", "clearAll"] {
-            t.register(&["alarms"], &format!("alarms.{m}"));
-        }
-        for m in ["request", "contains", "getAll", "remove"] {
-            t.register(&[""], &format!("permissions.{m}"));
-        }
-        for key in self.settings.keys() {
-            let perm = self.settings.permission_of(&key).unwrap_or("").to_string();
-            for op in crate::shared::SETTING_METHODS {
-                t.register(&[perm.as_str()], &format!("{key}.{op}"));
-            }
-        }
-        for m in [
-            "updateDynamicRules", "getDynamicRules", "updateSessionRules", "getSessionRules", "isRegexSupported", "getEnabledRulesets",
-            "updateEnabledRulesets", "getAvailableStaticRuleCount", "getMatchedRules", "testMatchOutcome", "setExtensionActionOptions",
-        ] {
-            t.register(&["declarativeNetRequest", "declarativeNetRequestWithHostAccess"], &format!("declarativeNetRequest.{m}"));
-        }
-        t.register(&[""], "commands.getAll");
-        for m in ["create", "update", "remove", "removeAll"] {
-            t.register(&["contextMenus"], &format!("contextMenus.{m}"));
-        }
-        for m in ["create", "update", "clear", "getAll", "getPermissionLevel"] {
-            t.register(&["notifications"], &format!("notifications.{m}"));
-        }
-        for ns in ["action", "browserAction"] {
-            for m in ["enable", "disable", "isEnabled", "setBadgeTextColor", "getBadgeTextColor", "setIcon", "setBadgeText", "getBadgeText", "setBadgeBackgroundColor", "getBadgeBackgroundColor", "setTitle", "getTitle", "setPopup", "getPopup"] {
-                t.register(&[""], &format!("{ns}.{m}"));
-            }
-        }
-        for m in ["captureVisibleTab", "highlight", "insertCSS", "removeCSS", "detectLanguage", "get", "query", "getCurrent", "create", "update", "remove", "reload", "sendMessage", "goBack", "goForward", "duplicate", "move"] {
-            t.register(&[""], &format!("tabs.{m}"));
-        }
-        for m in ["getAll", "getCurrent", "get", "getLastFocused"] {
-            t.register(&[""], &format!("windows.{m}"));
-        }
-        for m in ["createDocument", "closeDocument", "hasDocument"] {
-            t.register(&["offscreen"], &format!("offscreen.{m}"));
-        }
-        for area in ["local", "session", "sync", "managed"] {
-            for op in ["get", "set", "remove", "clear", "getBytesInUse", "getKeys", "setAccessLevel"] {
-                t.register(&["storage"], &format!("storage.{area}.{op}"));
-            }
-        }
-        for m in ["getContexts", "sendMessage", "connect", "openOptionsPage", "reload", "setUninstallURL", "getPlatformInfo", "__reply", "__accept", "__decline", "__portPost", "__portClose", "__openContext", "__closeContext"] {
-            t.register(&[""], &format!("runtime.{m}"));
-        }
-        t.register(&[""], "i18n.getAllMessages");
-        t.register(&[""], "management.getSelf");
-        t.register(&[""], INSTALLED_METHOD);
-        t.register(&["webRequest", "webRequestAuthProvider"], AUTH_RESPONSE_METHOD);
-        t.register(&["webRequest", "webRequestAuthProvider"], AUTH_LISTENERS_METHOD);
-        self.register_scripting_methods();
-        self.web_register_methods();
-        self.register_data_methods();
-    }
-
-    /// Methods an extension may call, with the permissions that unlock them (for the web layer's own filtering).
+    /// Methods an extension may call (the registered ones, for the web layer's own filtering).
     pub fn knows_method(&self, method: &str) -> bool {
-        self.table.knows(method)
+        self.apis.knows(method)
     }
 
     // ---------------------------------------------------------------- startup, load, unload
@@ -448,11 +402,12 @@ impl ExtensionHost {
         }
         for p in unpacked_paths {
             let path = PathBuf::from(&p);
-            fx.extend(self.load_unpacked(&path, false));
+            fx.extend(self.load_unpacked(&path, false, false));
         }
         self.collect_garbage();
         for id in self.active.clone() {
             self.out.emit(&id, "runtime.onStartup", vec![], true, true);
+            self.loaded(&id, "startup");
         }
         self.pump(&mut fx);
         fx
@@ -485,6 +440,7 @@ impl ExtensionHost {
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             s.dirs.insert(id.to_string(), item.dir.clone());
         }
+        self.listeners.begin(id, &item.version);
         self.grants.reconcile(id, &raw);
         self.commands.register(id, &item.name, &raw);
         self.menus.restore(id);
@@ -520,6 +476,7 @@ impl ExtensionHost {
         self.storage.clear_session(id);
         self.scripts.unload(id);
         self.events.forget(id);
+        self.listeners.unloaded(id);
         self.web_extension_gone(id);
         self.web_hooks(fx);
         self.refresh_holders();
@@ -537,9 +494,10 @@ impl ExtensionHost {
         self.storage.forget(id);
         self.scripts.remove(id);
         self.uninstall_urls.remove(id);
+        self.listeners.forget(id);
     }
 
-    fn refresh_holders(&mut self) {
+    pub(crate) fn refresh_holders(&mut self) {
         for perm in WATCHED_PERMISSIONS {
             let ids: Vec<String> = self
                 .registry
@@ -599,8 +557,17 @@ impl ExtensionHost {
             None => json!({ "reason": "install" }),
         };
         self.out.emit(&id, "runtime.onInstalled", vec![details], true, true);
+        self.loaded(&id, if was { "update" } else { "install" });
         self.pump(&mut fx);
         fx
+    }
+
+    /// `runtime.onExtensionLoaded` (and `onEnabled` when the user turned the extension on).
+    fn loaded(&mut self, id: &str, reason: &str) {
+        self.out.emit(id, "runtime.onExtensionLoaded", vec![json!({ "reason": reason })], true, true);
+        if reason == "enable" {
+            self.out.emit(id, "runtime.onEnabled", vec![], true, true);
+        }
     }
 
     /// Checks the store for newer versions of the installed store extensions and installs them. Blocking.
@@ -635,6 +602,7 @@ impl ExtensionHost {
         if self.registry.set_enabled(id, enabled) {
             if enabled {
                 self.activate(id, &mut fx);
+                self.loaded(id, "enable");
             } else {
                 self.deactivate(id, &mut fx);
             }
@@ -653,7 +621,7 @@ impl ExtensionHost {
         self.unpacked_paths = list.clone();
         let mut fx = vec![Effect::UnpackedPathsChanged(list)];
         match loadable {
-            Ok(_) => fx.extend(self.load_unpacked(path, false)),
+            Ok(_) => fx.extend(self.load_unpacked(path, false, true)),
             Err(e) => {
                 self.unpacked.load_failed(path, &e);
                 fx.push(Effect::ExtensionsChanged);
@@ -663,10 +631,13 @@ impl ExtensionHost {
         Ok(fx)
     }
 
-    fn load_unpacked(&mut self, path: &Path, reloading: bool) -> Vec<Effect> {
+    /// Loads an unpacked folder. `fresh`: the user just added it (`onInstalled` reason `install`); `reloading`: a reload
+    /// (`update`, with the same version as `previousVersion`). A plain startup raises neither.
+    fn load_unpacked(&mut self, path: &Path, reloading: bool, fresh: bool) -> Vec<Effect> {
         let mut fx = Vec::new();
         match self.unpacked.read(path) {
             Ok(l) => {
+                let previous = self.registry.get(&l.id).map(|i| i.version.clone());
                 let was = self.active.contains(&l.id);
                 if was {
                     self.deactivate(&l.id, &mut fx);
@@ -677,6 +648,12 @@ impl ExtensionHost {
                 self.activate(&l.id, &mut fx);
                 let name = self.registry.get(&l.id).map(|i| i.name.clone()).unwrap_or_default();
                 self.unpacked.loaded(path, &l.id, &name, reloading, now as i64);
+                if fresh {
+                    self.out.emit(&l.id, "runtime.onInstalled", vec![json!({ "reason": "install" })], true, true);
+                } else if reloading {
+                    self.out.emit(&l.id, "runtime.onInstalled", vec![json!({ "reason": "update", "previousVersion": previous.unwrap_or_default() })], true, true);
+                }
+                self.loaded(&l.id, if reloading { "reload" } else if fresh { "install" } else { "startup" });
             }
             Err(e) => {
                 self.unpacked.load_failed(path, &e);
@@ -695,7 +672,7 @@ impl ExtensionHost {
         }
         let before = self.unpacked.state_of(path);
         let _ = before;
-        self.load_unpacked(path, true)
+        self.load_unpacked(path, true, false)
     }
 
     /// Removes the extension from Signet; its folder stays as is.
@@ -881,6 +858,7 @@ impl ExtensionHost {
 
     pub fn context_closed(&mut self, context_id: &str) -> Vec<Effect> {
         let d = self.messaging.close_context(context_id);
+        self.listeners.context_gone(context_id);
         let mut fx = Vec::new();
         let ext = context_id.split(':').next().unwrap_or("").to_string();
         for (e, outcome) in self.auth.context_gone(&ext, context_id) {
@@ -979,7 +957,7 @@ impl ExtensionHost {
         fx
     }
 
-    fn perm_events(&mut self, events: Vec<PermEvent>, fx: &mut Vec<Effect>) {
+    pub(crate) fn perm_events(&mut self, events: Vec<PermEvent>, fx: &mut Vec<Effect>) {
         for e in events {
             match e {
                 PermEvent::Prompt { ticket, extension_id, need } => {
@@ -1026,16 +1004,16 @@ impl ExtensionHost {
         self.offscreen.owns(page_id)
     }
 
-    /// The answer to an `Effect::TabAction`.
-    pub fn tab_action_done(&mut self, call_id: u64, result: Result<Value, String>) -> Vec<Effect> {
-        if !self.tab_calls.remove(&call_id) {
-            return vec![];
-        }
-        vec![reply(call_id, match result {
-            Ok(Value::Null) => CrxResult::Ok(None),
-            Ok(v) => CrxResult::ok(v),
-            Err(e) => CrxResult::err(e),
-        })]
+    /// The app's answer to an `Effect::Browser`.
+    pub fn browser_done(&mut self, call_id: u64, result: Result<Value, String>) -> Vec<Effect> {
+        let Some(pending) = self.browser_calls.remove(&call_id) else { return vec![] };
+        let result = match (pending, result) {
+            (_, Err(e)) => CrxResult::err(e),
+            (Pending::Language, Ok(raw)) => CrxResult::ok(json!(crate::tabs::primary_language(raw.as_str().unwrap_or("")))),
+            (Pending::Plain, Ok(Value::Null)) => CrxResult::Ok(None),
+            (Pending::Plain, Ok(v)) => CrxResult::ok(v),
+        };
+        vec![reply(call_id, result)]
     }
 
     pub fn notification_clicked(&mut self, handle: u64) -> Vec<Effect> {
@@ -1051,7 +1029,7 @@ impl ExtensionHost {
         self.pumped()
     }
 
-    fn pumped(&mut self) -> Vec<Effect> {
+    pub(crate) fn pumped(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.pump(&mut fx);
         fx
@@ -1113,6 +1091,7 @@ impl ExtensionHost {
         self.scripts.flush();
         self.registry.flush();
         self.data.flush();
+        self.listeners.flush();
     }
 
     /// Writes everything now (app quit).
@@ -1124,13 +1103,21 @@ impl ExtensionHost {
     // ---------------------------------------------------------------- pumping
 
     /// Moves what the models produced into effects: events, settings to apply, notifications, button state, hooks.
-    fn pump(&mut self, fx: &mut Vec<Effect>) {
+    pub(crate) fn pump(&mut self, fx: &mut Vec<Effect>) {
         let mut guard = 0;
         loop {
             guard += 1;
             let events = self.out.drain();
             let had = !events.is_empty();
-            for e in events {
+            for mut e in events {
+                // Only events a context can listen to are judged by the listener registry (internal ones always go through).
+                if crate::api::schema::locate(&e.name).is_some_and(|l| matches!(l.member, Some((crate::api::schema::MemberKind::Event, _)))) {
+                    let w = self.listeners.wants(&e.extension_id, &e.name, &e.args);
+                    if !w.deliver {
+                        continue;
+                    }
+                    e.wake &= w.wake;
+                }
                 fx.extend(self.events.emit(e).into_iter().map(Effect::Router));
             }
             for a in self.settings.take_applies() {
@@ -1165,7 +1152,7 @@ impl ExtensionHost {
         self.refresh_holders();
     }
 
-    fn deliveries(&mut self, ds: Vec<Delivery>, fx: &mut Vec<Effect>) {
+    pub(crate) fn deliveries(&mut self, ds: Vec<Delivery>, fx: &mut Vec<Effect>) {
         for d in ds {
             match d {
                 Delivery::ToContext { context_id, name, args } => fx.push(Effect::ToContext { context_id, name, args }),
@@ -1182,7 +1169,7 @@ impl ExtensionHost {
 
     /// Methods an extension context can call (the page-side installer turns each one into a function).
     pub fn implemented_methods(&self) -> Vec<String> {
-        self.table.methods().into_iter().filter(|m| !m.contains("__")).collect()
+        self.apis.methods().into_iter().filter(|m| !m.contains("__")).collect()
     }
 
     /// The script to run first in an extension context (`chrome-extension://` page or background page) or in a content
@@ -1292,7 +1279,7 @@ impl ExtensionHost {
     }
 
     /// `chrome.management.ExtensionInfo` of an installed extension, as the store pages and `management.getSelf` see it.
-    fn management_info(i: &Installed) -> Value {
+    pub(crate) fn management_info(i: &Installed) -> Value {
         let m = &i.manifest.raw;
         json!({
             "id": i.id,
@@ -1355,123 +1342,89 @@ impl ExtensionHost {
 
     // ---------------------------------------------------------------- calls
 
-    /// Runs a call from an extension context. `tabs` answers tab queries; it may block.
+    /// Runs a call from an extension context: the dispatcher's gate, then the namespace. `tabs` answers tab queries; it may block.
     pub fn call(&mut self, call: Call, tabs: &dyn TabHost) -> Vec<Effect> {
-        let now = self.now();
-        self.dnr.set_now(now);
-        let granted = self.grants.permissions_of(&call.extension_id);
-        let item = self.registry.get(&call.extension_id).filter(|i| i.enabled && self.active.contains(&i.id));
-        let manifest = item.map(|i| i.manifest.raw.clone());
-        let mut fx = Vec::new();
-        if let Err(e) = check_call(&self.table, &call.method, &call.args, manifest.as_ref(), &granted) {
-            fx.push(reply(call.id, CrxResult::err(e.0)));
-            return fx;
-        }
-        let method = call.method.as_str().unwrap_or("").to_string();
-        let args: Vec<Value> = call.args.as_array().cloned().unwrap_or_default();
-        let r = self.dispatch(&call, &method, &args, manifest.as_ref().unwrap_or(&Value::Null), tabs, &mut fx);
-        if let Some(r) = r {
-            fx.push(reply(call.id, r));
-        }
-        self.pump(&mut fx);
-        fx
+        crate::api::dispatch(self, call, tabs)
     }
 
-    fn access_of(&self, ext: &str, manifest: &Value) -> Access {
+    pub(crate) fn access_of(&self, ext: &str, manifest: &Value) -> Access {
         let s = self.grants.effective(manifest, ext);
         Access { permissions: s.permissions, origins: s.origins }
     }
 
-    /// Returns the immediate answer, or None when the answer comes later (a reply effect is produced then).
-    fn dispatch(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value, tabs: &dyn TabHost, fx: &mut Vec<Effect>) -> Option<CrxResult> {
-        let ext = call.extension_id.as_str();
-        let now = self.now();
-        let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
-        let (ns, _) = method.split_once('.').unwrap_or((method, ""));
-        Some(match ns {
-            "alarms" => finish(self.alarms.call(ext, method, args, now as f64)),
-            "permissions" => match method {
-                "permissions.request" => match self.grants.request(ext, manifest, &a(0)) {
-                    Ok((ticket, events)) => {
-                        self.perm_calls.insert(ticket, call.id);
-                        self.perm_events(events, fx);
-                        return None;
-                    }
-                    Err(e) => CrxResult::err(e.0),
-                },
-                "permissions.contains" => finish(self.grants.contains(manifest, ext, &a(0)).map(|b| json!(b))),
-                "permissions.getAll" => ok_val(self.grants.get_all(manifest, ext).to_json()),
-                _ => {
-                    let r = self.grants.remove(manifest, ext, &a(0)).map(|b| json!(b));
-                    self.perm_events(vec![], fx);
-                    finish(r)
-                }
-            },
-            "declarativeNetRequest" => finish(self.dnr.call(ext, method, args)),
-            "commands" => ok_val(self.commands.get_all(ext)),
-            "contextMenus" => finish(self.menus.call(ext, method, args)),
-            "notifications" => finish(self.notifications.call(ext, method, args)),
-            "action" | "browserAction" => self.action_call(ext, method, args, fx),
-            "storage" => finish(self.storage.call(ext, method, args)),
-            "offscreen" => match method {
-                "offscreen.createDocument" => match self.offscreen.create(ext, &a(0)) {
-                    Ok(url) => {
-                        self.offscreen_calls.insert(ext.to_string(), call.id);
-                        fx.push(Effect::OffscreenOpen { extension_id: ext.to_string(), url });
-                        return None;
-                    }
-                    Err(e) => CrxResult::err(e.0),
-                },
-                "offscreen.closeDocument" => match self.offscreen.close(ext) {
-                    Ok(page) => {
-                        if let Some(p) = page {
-                            fx.push(Effect::OffscreenClose { page_id: p });
-                        }
-                        CrxResult::Ok(None)
-                    }
-                    Err(e) => CrxResult::err(e.0),
-                },
-                _ => ok_val(json!(self.offscreen.has(ext))),
-            },
-            "scripting" | "userScripts" => return self.scripting_call(call, method, args, manifest, tabs, fx),
-            _ if data_calls::is_data_namespace(ns) => {
-                let (r, f) = self.data_call(call, method, args, manifest);
-                fx.extend(f);
-                return r;
-            }
-            "tabs" => return self.tabs_call(call, method, args, manifest, tabs, fx),
-            "windows" => finish(self.windows_call(method, args, tabs)),
-            "runtime" => return self.runtime_call(call, method, args, manifest, fx),
-            "i18n" => ok_val(self.all_messages(ext, manifest)),
-            _ if self.web_handles(method) => self.web_call(call, method, args, tabs, fx),
-            "management" => ok_val(self.registry.get(ext).map(Self::management_info).unwrap_or(Value::Null)),
-            _ if method == INSTALLED_METHOD => {
-                self.log_installed(ext, &a(0), fx);
-                CrxResult::Ok(None)
-            }
-            _ if method == AUTH_RESPONSE_METHOD => {
-                for (key, outcome) in self.auth.respond(ext, &call.context, &a(0), &a(1), now) {
-                    fx.push(Effect::ProxyAuth { key, outcome });
-                }
-                CrxResult::Ok(None)
-            }
-            _ if method == AUTH_LISTENERS_METHOD => {
-                let n = a(0).as_u64().unwrap_or(0) as usize;
-                for (key, outcome) in self.auth.set_listeners(ext, &call.context, n) {
-                    fx.push(Effect::ProxyAuth { key, outcome });
-                }
-                CrxResult::Ok(None)
-            }
-            _ if self.settings.has(method.rsplit_once('.').map(|(k, _)| k).unwrap_or("")) => {
-                let r = finish(self.settings.call(ext, method, args));
-                self.refresh_holders();
-                r
-            }
-            _ => CrxResult::err(format!("Unknown Extension API - {method}")),
-        })
+    /// `os` name of the platform in the schema's words.
+    pub(crate) fn platform_name(&self) -> &'static str {
+        match self.cfg.platform {
+            CommandPlatform::Darwin => "mac",
+            CommandPlatform::Win32 => "win",
+            CommandPlatform::Linux => "linux",
+        }
     }
 
-    fn log_installed(&mut self, ext: &str, report: &Value, fx: &mut Vec<Effect>) {
+    /// What an extension page is for: the app says, or the host works it out from its registries.
+    pub(crate) fn page_type_of(&self, ext: &str, ctx: &ApiContext) -> Option<crate::context_kind::PageType> {
+        use crate::context_kind::{ContextKind as K, PageType};
+        if ctx.kind != K::ExtensionPage {
+            return None;
+        }
+        if ctx.page_type.is_some() {
+            return ctx.page_type;
+        }
+        let page_id = ctx.id.rsplit('-').next().and_then(|n| n.parse::<i64>().ok());
+        if page_id.is_some_and(|p| self.offscreen.owns(p)) {
+            return Some(PageType::Offscreen);
+        }
+        let popup = self.popup_url(ext, None).map(|u| u.split(['?', '#']).next().unwrap_or("").to_string());
+        if popup.as_deref() == Some(ctx.url.split(['?', '#']).next().unwrap_or("")) {
+            return Some(PageType::Popup);
+        }
+        Some(PageType::Tab)
+    }
+
+    /// May `from` message `to`? Chrome lets any extension in unless `to` declares `externally_connectable` without it.
+    pub(crate) fn external_allowed(&self, from: &str, to: &str) -> bool {
+        let Some(item) = self.registry.get(to).filter(|i| i.enabled && self.active.contains(&i.id)) else { return false };
+        match item.manifest.raw.get("externally_connectable") {
+            None => true,
+            Some(ec) => ec.get("ids").and_then(|i| i.as_array()).is_some_and(|ids| ids.iter().any(|i| i.as_str() == Some("*") || i.as_str() == Some(from))),
+        }
+    }
+
+    /// Queues a browser operation for the app; the reply comes with `browser_done`.
+    pub(crate) fn browser(&mut self, cx: &crate::api::CallCx<'_>, fx: &mut Vec<Effect>, pending: Pending, op: BrowserOp) -> crate::api::Reply {
+        self.browser_calls.insert(cx.call.id, pending);
+        fx.push(Effect::Browser { call_id: cx.call.id, extension_id: cx.ext.to_string(), op });
+        crate::api::Reply::Later
+    }
+
+    /// Like `deliveries`, but the `sender.tab` of messages becomes the full `tabs.Tab` of the sender's tab.
+    pub(crate) fn deliver_with_tabs(&mut self, mut ds: Vec<Delivery>, tabs: &dyn TabHost, fx: &mut Vec<Effect>) {
+        let full = |tab: i64| tabs.tab(tab).map(|t| t.to_chrome_tab(true));
+        for d in ds.iter_mut() {
+            if let Delivery::ToContext { name, args, .. } = d {
+                let sender = match name.as_str() {
+                    "runtime.onMessage" | "runtime.onMessageExternal" => args.get_mut(1),
+                    "runtime.onConnect" | "runtime.onConnectExternal" => args.get_mut(0).and_then(|i| i.get_mut("sender")),
+                    _ => None,
+                };
+                if let Some(s) = sender {
+                    if let Some(tab) = s.get("tabId").and_then(|t| t.as_i64()).and_then(full) {
+                        s["tab"] = tab;
+                    }
+                }
+            }
+        }
+        self.deliveries(ds, fx);
+    }
+
+    /// A first or last listener of `event` appeared: tells the module that produces it.
+    pub(crate) fn listeners_changed(&mut self, ext: &str, event: &str, count: usize, fx: &mut Vec<Effect>) {
+        if let Some(ns) = self.apis.owner_of_event(event) {
+            ns.listeners_changed(self, ext, event, count, fx);
+        }
+    }
+
+    pub(crate) fn log_installed(&mut self, ext: &str, report: &Value, fx: &mut Vec<Effect>) {
         let version = self.registry.get(ext).map(|i| i.version.clone()).unwrap_or_default();
         let names: Vec<String> = report.get("stubbed").and_then(|s| s.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
         if self.stubs.record(ext, &version, &names) {
@@ -1486,230 +1439,13 @@ impl ExtensionHost {
         self.stubs.of(extension_id, None)
     }
 
-    fn action_call(&mut self, ext: &str, method: &str, args: &[Value], fx: &mut Vec<Effect>) -> CrxResult {
-        let name = method.split_once('.').map(|(_, n)| n).unwrap_or("");
-        let alias = format!("action.{name}");
-        match name {
-            "setIcon" => match set_icon(ext, args.first().unwrap_or(&Value::Null)) {
-                Ok(u) => {
-                    fx.push(Effect::SetActionIcon(u));
-                    CrxResult::Ok(None)
-                }
-                // Icons given by path are drawn by the toolbar from the manifest.
-                Err(_) => CrxResult::Ok(None),
-            },
-            "enable" | "disable" | "isEnabled" | "setBadgeTextColor" | "getBadgeTextColor" => finish(self.actions.call(ext, &alias, args)),
-            _ => match self.action_model.call(ext, &alias, args) {
-                Ok(Some(v)) => CrxResult::ok(v),
-                Ok(None) => {
-                    // Setters answer None: the toolbar must redraw, or a cleared badge stays on screen.
-                    fx.push(Effect::ActionChanged { extension_id: ext.to_string() });
-                    CrxResult::Ok(None)
-                }
-                Err(e) => CrxResult::err(e.0),
-            },
-        }
-    }
-
-    fn windows_call(&mut self, method: &str, args: &[Value], tabs: &dyn TabHost) -> ApiResult<Value> {
-        let active = tabs.active_tab(None);
-        let window = |id: i64, focused: bool| json!({ "id": id, "focused": focused, "incognito": false, "type": "normal", "state": "normal", "alwaysOnTop": false });
-        let current = active.as_ref().map(|t| t.window_id).unwrap_or(1);
-        match method {
-            "windows.getAll" => Ok(json!([window(current, true)])),
-            "windows.getCurrent" | "windows.getLastFocused" => Ok(window(current, true)),
-            _ => {
-                let id = args.first().and_then(|a| a.as_i64()).unwrap_or(current);
-                if id == current { Ok(window(id, true)) } else { Err(ApiError::new(format!("No window with id: {id}."))) }
-            }
-        }
-    }
-
-    fn tabs_call(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value, tabs: &dyn TabHost, fx: &mut Vec<Effect>) -> Option<CrxResult> {
-        let ext = call.extension_id.as_str();
-        let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
-        let access = self.access_of(ext, manifest);
-        // `url`, `title` and `favIconUrl` need the `tabs` permission or host access for the tab.
-        let has_tabs = access.permissions.iter().any(|p| p == "tabs");
-        let visible = |t: &crate::tabs::TabInfo| has_tabs || crate::urlmatch::can_access_url(&Access { permissions: vec![], origins: access.origins.clone() }, ext, &t.url);
-        Some(match method {
-            "tabs.captureVisibleTab" | "tabs.highlight" | "tabs.insertCSS" | "tabs.removeCSS" | "tabs.detectLanguage" => finish(self.tabs_extras.call(tabs, &access, ext, method, args)),
-            "tabs.get" => match a(0).as_i64().and_then(|id| tabs.tab(id)) {
-                Some(t) => CrxResult::ok(t.to_chrome_tab(visible(&t))),
-                None => CrxResult::err(format!("No tab with id: {}.", a(0))),
-            },
-            "tabs.getCurrent" => {
-                // Only a context that belongs to a tab has a "current" tab; extension pages in tabs report theirs.
-                let _ = call.context.kind;
-                CrxResult::Ok(None)
-            }
-            "tabs.query" => {
-                let q = a(0);
-                let active_tab = tabs.active_tab(None);
-                let mut candidates = Vec::new();
-                if let Some(t) = &active_tab {
-                    candidates.push(t.clone());
-                }
-                for t in tabs_all(tabs, &active_tab) {
-                    if !candidates.iter().any(|c| c.id == t.id) {
-                        candidates.push(t);
-                    }
-                }
-                let out: Vec<Value> = candidates.iter().filter(|t| query_matches(&q, t, &active_tab)).map(|t| t.to_chrome_tab(visible(t))).collect();
-                CrxResult::ok(Value::Array(out))
-            }
-            "tabs.sendMessage" => {
-                let tab_id = a(0).as_i64().unwrap_or(-1);
-                let frame = a(2).get("frameId").and_then(|f| f.as_i64());
-                let d = self.messaging.send(&call.context.id, call.id, a(1), Target::Tab { tab_id, frame_id: frame });
-                let mut local = Vec::new();
-                self.deliveries(d.clone(), &mut local);
-                let replied = local.iter().any(|e| matches!(e, Effect::Reply { call_id, .. } if *call_id == call.id));
-                fx.extend(local);
-                let _ = replied;
-                return None;
-            }
-            // Everything else needs the browser: the app does it and answers with `tab_action_done`.
-            _ => {
-                self.tab_calls.insert(call.id);
-                fx.push(Effect::TabAction { call_id: call.id, extension_id: ext.to_string(), method: method.to_string(), args: args.to_vec() });
-                return None;
-            }
-        })
-    }
-
-    fn runtime_call(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value, fx: &mut Vec<Effect>) -> Option<CrxResult> {
-        let ext = call.extension_id.as_str();
-        let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
-        match method {
-            "runtime.getContexts" => {
-                let mut contexts: Vec<ExtensionContext> = Vec::new();
-                if let Some(BackgroundEntry::ServiceWorker { path, .. }) = self.registry.get(ext).map(|i| i.manifest.background_entry()) {
-                    if self.events.running_workers(ext) > 0 {
-                        contexts.push(background_context(ext, &format!("chrome-extension://{ext}/{path}")));
-                    }
-                }
-                contexts.extend(self.offscreen.contexts(ext));
-                for c in self.messaging.contexts_of(ext) {
-                    if c.kind == Kind::Page && !self.offscreen.owns(c.id.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(-1)) {
-                        contexts.push(page_context(ext, c.id.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0), &c.url, "TAB"));
-                    }
-                }
-                Some(CrxResult::ok(Value::Array(filter_contexts(contexts, &a(0)))))
-            }
-            "runtime.__openContext" => {
-                let kind = match call.context.kind {
-                    ContextKind::Worker => Kind::Worker,
-                    ContextKind::ContentScript => Kind::ContentScript,
-                    _ => Kind::Page,
-                };
-                let info = a(0);
-                let kind = if info.get("contentScript").and_then(|b| b.as_bool()) == Some(true) { Kind::ContentScript } else { kind };
-                self.messaging.open_context(MsgContext {
-                    id: call.context.id.clone(),
-                    kind,
-                    extension_id: ext.to_string(),
-                    tab_id: info.get("tabId").and_then(|t| t.as_i64()),
-                    frame_id: info.get("frameId").and_then(|t| t.as_i64()).unwrap_or(0),
-                    url: call.context.url.clone(),
-                });
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.__closeContext" => {
-                let d = self.messaging.close_context(&call.context.id);
-                self.deliveries(d, fx);
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.sendMessage" => {
-                // `sendMessage([extensionId], message, [options])`: only messages to the own extension are routed.
-                let (message, _) = if a(0).is_string() && args.len() > 1 { (a(1), a(2)) } else { (a(0), a(1)) };
-                let d = self.messaging.send(&call.context.id, call.id, message, Target::Extension);
-                self.deliveries(d, fx);
-                None
-            }
-            "runtime.__reply" => {
-                let token = a(0).as_u64().unwrap_or(0);
-                let r = a(1);
-                let handled = r.get("handled").and_then(|b| b.as_bool()) == Some(true);
-                let listener = r.get("hasListener").and_then(|b| b.as_bool()) == Some(true);
-                let d = self.messaging.reply(&call.context.id, token, handled, listener, r.get("response").cloned().unwrap_or(Value::Null));
-                self.deliveries(d, fx);
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.connect" => {
-                let name = a(1).get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
-                match self.messaging.connect(&call.context.id, &name, Target::Extension) {
-                    Ok((id, d)) => {
-                        self.deliveries(d, fx);
-                        Some(CrxResult::ok(json!(id)))
-                    }
-                    Err(e) => Some(CrxResult::err(e)),
-                }
-            }
-            "runtime.__accept" => {
-                let d = self.messaging.accept_port(&call.context.id, a(0).as_u64().unwrap_or(0));
-                self.deliveries(d, fx);
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.__decline" => {
-                let d = self.messaging.decline_port(&call.context.id, a(0).as_u64().unwrap_or(0));
-                self.deliveries(d, fx);
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.__portPost" => {
-                let d = self.messaging.post(&call.context.id, a(0).as_u64().unwrap_or(0), a(1));
-                self.deliveries(d, fx);
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.__portClose" => {
-                let d = self.messaging.close_port(a(0).as_u64().unwrap_or(0), &call.context.id);
-                self.deliveries(d, fx);
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.openOptionsPage" => {
-                fx.push(Effect::OpenOptions { extension_id: ext.to_string() });
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.reload" => {
-                if let Some(i) = self.registry.get(ext) {
-                    fx.push(Effect::ReloadExtension { id: ext.to_string(), dir: i.dir.clone() });
-                }
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.setUninstallURL" => {
-                match a(0).as_str() {
-                    Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
-                        self.uninstall_urls.insert(ext.to_string(), u.to_string());
-                    }
-                    _ => {
-                        self.uninstall_urls.remove(ext);
-                    }
-                }
-                Some(CrxResult::Ok(None))
-            }
-            "runtime.getPlatformInfo" => {
-                let os = match self.cfg.platform {
-                    CommandPlatform::Darwin => "mac",
-                    CommandPlatform::Win32 => "win",
-                    CommandPlatform::Linux => "linux",
-                };
-                let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86-64" };
-                Some(CrxResult::ok(json!({ "os": os, "arch": arch, "nacl_arch": arch })))
-            }
-            _ => {
-                let _ = manifest;
-                Some(CrxResult::err(format!("Unknown Extension API - {method}")))
-            }
-        }
-    }
-
     /// URL to open after an uninstall (`runtime.setUninstallURL`), if the extension set one.
     pub fn uninstall_url(&self, id: &str) -> Option<&str> {
         self.uninstall_urls.get(id).map(|s| s.as_str())
     }
 
     /// All the messages of the interface locale for `chrome.i18n.getMessage` (merged with the default locale).
-    fn all_messages(&self, ext: &str, manifest: &Value) -> Value {
+    pub(crate) fn all_messages(&self, ext: &str, manifest: &Value) -> Value {
         let Some(item) = self.registry.get(ext) else { return json!({}) };
         let default_locale = manifest.get("default_locale").and_then(|d| d.as_str());
         let candidates = crate::commands::locale_candidates(&self.cfg.locale, default_locale);
@@ -1828,6 +1564,7 @@ pub fn query_matches(q: &Value, t: &crate::tabs::TabInfo, active: &Option<crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::ContextKind;
     use crate::tabs::TabInfo;
     use std::fs;
 
@@ -1844,16 +1581,10 @@ mod tests {
         fn all_tab_ids(&self) -> Vec<i64> {
             vec![7]
         }
-        fn capture(&self, _: i64, _: &str, _: i64) -> Result<String, String> {
-            Err("no".into())
-        }
         fn insert_css(&self, _: i64, _: &str, _: &str) -> Result<String, String> {
             Ok("k".into())
         }
         fn remove_css(&self, _: i64, _: &str) {}
-        fn page_language(&self, _: i64) -> Result<String, String> {
-            Ok("en".into())
-        }
         fn activate_at(&self, _: i64, _: Option<i64>) -> Option<Value> {
             None
         }
@@ -1928,9 +1659,9 @@ mod tests {
         let fx = call(&mut h, &id, 1, ctx(ContextKind::Worker, "w"), "alarms.getAll", json!([]));
         assert!(matches!(reply_of(&fx, 1), Some(CrxResult::Err(e)) if e.contains("'alarms' permission is required")));
         let fx = call(&mut h, &"b".repeat(32), 2, ctx(ContextKind::Worker, "w"), "storage.local.get", json!([]));
-        assert!(matches!(reply_of(&fx, 2), Some(CrxResult::Err(e)) if e.contains("not loaded")));
+        assert!(matches!(reply_of(&fx, 2), Some(CrxResult::Err(e)) if e.contains("context invalidated")));
         let fx = call(&mut h, &id, 3, ctx(ContextKind::Worker, "w"), "nope.nope", json!([]));
-        assert!(matches!(reply_of(&fx, 3), Some(CrxResult::Err(e)) if e.contains("Unknown Extension API")));
+        assert!(matches!(reply_of(&fx, 3), Some(CrxResult::Err(e)) if e == "chrome.nope.nope is not supported in Signet."));
     }
 
     #[test]
@@ -1982,7 +1713,7 @@ mod tests {
             let fx = call(&mut h, &id, 0, ctx(kind, cid), "runtime.__openContext", json!([{}]));
             assert!(reply_of(&fx, 0).is_some());
         }
-        let fx = call(&mut h, &id, 10, ctx(ContextKind::ExtensionPage, "p"), "runtime.sendMessage", json!([{ "hello": 1 }]));
+        let fx = call(&mut h, &id, 10, ctx(ContextKind::ExtensionPage, "p"), "runtime.sendMessage", json!([null, { "hello": 1 }, null]));
         let token = fx.iter().find_map(|e| if let Effect::ToContext { context_id, name, args } = e { assert_eq!((context_id.as_str(), name.as_str()), ("w", "runtime.onMessage")); args[2].as_u64() } else { None }).expect("delivered to the worker");
         assert!(reply_of(&fx, 10).is_none());
         let fx = call(&mut h, &id, 11, ctx(ContextKind::Worker, "w"), "runtime.__reply", json!([token, { "handled": true, "hasListener": true, "response": { "pong": true } }]));
@@ -2098,8 +1829,8 @@ mod tests {
         assert_eq!(reply_of(&fx, 2).unwrap().to_json()["value"]["url"], "https://a.test/page");
         // Creating a tab is the browser's job.
         let fx = call(&mut h, &id2, 3, ctx(ContextKind::Worker, "w"), "tabs.create", json!([{ "url": "https://x.test/" }]));
-        assert!(fx.iter().any(|e| matches!(e, Effect::TabAction { method, .. } if method == "tabs.create")));
-        let fx = h.tab_action_done(3, Ok(json!({ "id": 9 })));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Browser { op: BrowserOp::CreateTab { .. }, .. })));
+        let fx = h.browser_done(3, Ok(json!({ "id": 9 })));
         assert_eq!(reply_of(&fx, 3), Some(CrxResult::ok(json!({ "id": 9 }))));
     }
 

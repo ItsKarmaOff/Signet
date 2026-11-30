@@ -29,15 +29,27 @@ pub struct MsgContext {
 }
 
 impl MsgContext {
-    /// `runtime.MessageSender`.
+    /// Stable id of the document of this context (`sender.documentId`): 32 hex digits, unique per context.
+    pub fn document_id(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut a = std::collections::hash_map::DefaultHasher::new();
+        self.id.hash(&mut a);
+        let mut b = std::collections::hash_map::DefaultHasher::new();
+        (&self.url, &self.id).hash(&mut b);
+        format!("{:016X}{:016X}", a.finish(), b.finish())
+    }
+
+    /// `runtime.MessageSender`. `tab` is a stub with the id and URL; the host swaps in the full `tabs.Tab`.
     pub fn sender(&self) -> Value {
-        let mut s = json!({ "id": self.extension_id, "url": self.url, "frameId": self.frame_id });
+        let mut s = json!({ "id": self.extension_id, "url": self.url, "frameId": self.frame_id, "documentId": self.document_id(), "documentLifecycle": "active" });
         if let Some(t) = self.tab_id {
             s["tab"] = json!({ "id": t, "url": self.url });
             s["tabId"] = json!(t);
         }
-        if self.kind != Kind::ContentScript {
-            s["origin"] = json!(format!("chrome-extension://{}", self.extension_id));
+        // A content script reports the origin of its page, an extension page its own.
+        let origin = if self.kind == Kind::ContentScript { url::Url::parse(&self.url).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null") } else { Some(format!("chrome-extension://{}", self.extension_id)) };
+        if let Some(o) = origin {
+            s["origin"] = json!(o);
         }
         s
     }
@@ -48,6 +60,8 @@ impl MsgContext {
 pub enum Target {
     /// Every other context of the extension (`runtime.sendMessage`).
     Extension,
+    /// The pages and the background of another extension (`runtime.sendMessage(otherId, ...)`): its `onMessageExternal`.
+    External(String),
     /// The content scripts of a tab, optionally one frame (`tabs.sendMessage`).
     Tab { tab_id: i64, frame_id: Option<i64> },
 }
@@ -72,7 +86,11 @@ struct Port {
     opener: String,
     peer: Option<String>,
     candidates: HashSet<String>,
+    /// Messages the opener posted before a peer accepted: delivered on accept.
+    early: Vec<Value>,
 }
+
+const MAX_EARLY: usize = 100;
 
 #[derive(Default)]
 pub struct Messaging {
@@ -109,6 +127,10 @@ impl Messaging {
         out
     }
 
+    pub fn context(&self, id: &str) -> Option<&MsgContext> {
+        self.contexts.get(id)
+    }
+
     pub fn contexts_of(&self, extension_id: &str) -> Vec<&MsgContext> {
         self.contexts.values().filter(|c| c.extension_id == extension_id).collect()
     }
@@ -117,9 +139,9 @@ impl Messaging {
         let mut ids: Vec<String> = self
             .contexts
             .values()
-            .filter(|c| c.extension_id == from.extension_id && c.id != from.id)
+            .filter(|c| c.id != from.id && c.extension_id == if let Target::External(id) = target { id.as_str() } else { from.extension_id.as_str() })
             .filter(|c| match target {
-                Target::Extension => c.kind != Kind::ContentScript,
+                Target::Extension | Target::External(_) => c.kind != Kind::ContentScript,
                 Target::Tab { tab_id, frame_id } => c.kind == Kind::ContentScript && c.tab_id == Some(*tab_id) && frame_id.is_none_or(|f| f == c.frame_id),
             })
             .map(|c| c.id.clone())
@@ -140,7 +162,8 @@ impl Messaging {
         self.next += 1;
         let token = self.next;
         self.pending.insert(token, Pending { call_id, remaining: to.iter().cloned().collect(), had_listener: false });
-        to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: "runtime.onMessage".into(), args: vec![message.clone(), sender.sender(), json!(token)] }).collect()
+        let name = if matches!(target, Target::External(_)) { "runtime.onMessageExternal" } else { "runtime.onMessage" };
+        to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: name.into(), args: vec![message.clone(), sender.sender(), json!(token)] }).collect()
     }
 
     /// A context answers a delivered message: `handled` is true when a listener took it (`response` is its answer,
@@ -179,9 +202,10 @@ impl Messaging {
         }
         self.next += 1;
         let id = self.next;
-        self.ports.insert(id, Port { name: name.into(), opener: from.into(), peer: None, candidates: to.iter().cloned().collect() });
+        self.ports.insert(id, Port { name: name.into(), opener: from.into(), peer: None, candidates: to.iter().cloned().collect(), early: vec![] });
         let info = json!({ "portId": id, "name": name, "sender": sender.sender() });
-        Ok((id, to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: "runtime.onConnect".into(), args: vec![info.clone()] }).collect()))
+        let event = if matches!(target, Target::External(_)) { "runtime.onConnectExternal" } else { "runtime.onConnect" };
+        Ok((id, to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: event.into(), args: vec![info.clone()] }).collect()))
     }
 
     /// A context with an `onConnect` listener takes the port (the first one wins).
@@ -191,7 +215,9 @@ impl Messaging {
             return vec![];
         }
         p.peer = Some(context_id.to_string());
-        vec![Delivery::ToContext { context_id: p.opener.clone(), name: format!("port.accepted:{port}"), args: vec![] }]
+        let mut out = vec![Delivery::ToContext { context_id: p.opener.clone(), name: format!("port.accepted:{port}"), args: vec![] }];
+        out.extend(std::mem::take(&mut p.early).into_iter().map(|m| Delivery::ToContext { context_id: context_id.to_string(), name: format!("port.onMessage:{port}"), args: vec![m] }));
+        out
     }
 
     /// A candidate without a listener declines; the opener learns it when none is left.
@@ -208,11 +234,17 @@ impl Messaging {
 
     /// `port.postMessage` from `from`: delivered to the other end.
     pub fn post(&mut self, from: &str, port: u64, message: Value) -> Vec<Delivery> {
-        let Some(p) = self.ports.get(&port) else { return vec![] };
+        let Some(p) = self.ports.get_mut(&port) else { return vec![] };
         let other = if p.opener == from { p.peer.clone() } else { Some(p.opener.clone()) };
         match other {
             Some(c) => vec![Delivery::ToContext { context_id: c, name: format!("port.onMessage:{port}"), args: vec![message] }],
-            None => vec![],
+            // Nobody accepted yet: keep what the opener sent right after `connect()`.
+            None => {
+                if p.opener == from && p.early.len() < MAX_EARLY {
+                    p.early.push(message);
+                }
+                vec![]
+            }
         }
     }
 
@@ -319,7 +351,13 @@ mod tests {
         let m = setup();
         let s = m.contexts_of(E).into_iter().find(|c| c.id == "cs1").unwrap().sender();
         assert_eq!(s["tab"]["id"], 7);
-        assert!(s.get("origin").is_none());
+        assert_eq!(s["documentId"].as_str().map(str::len), Some(32));
+        assert_eq!(s["documentLifecycle"], "active");
+        // A content script reports the origin of its page; extension pages their own.
+        let page = MsgContext { url: "https://x.test/a?b=1".into(), ..ctx("cs9", Kind::ContentScript, Some(1), 0) };
+        assert_eq!(page.sender()["origin"], "https://x.test");
+        let popup = m.contexts_of(E).into_iter().find(|c| c.id == "popup").unwrap().sender();
+        assert_eq!(popup["origin"], format!("chrome-extension://{E}"));
     }
 
     #[test]
@@ -335,6 +373,31 @@ mod tests {
         let out = m.close_port(port, "popup");
         assert_eq!(out, vec![Delivery::ToContext { context_id: "worker".into(), name: format!("port.onDisconnect:{port}"), args: vec![] }]);
         assert!(m.post("popup", port, json!("c")).is_empty());
+    }
+
+    #[test]
+    fn messages_posted_before_the_peer_accepts_are_kept() {
+        let mut m = setup();
+        let (port, _) = m.connect("popup", "chat", Target::Extension).unwrap();
+        assert!(m.post("popup", port, json!("early")).is_empty());
+        let out = m.accept_port("worker", port);
+        assert!(out.contains(&Delivery::ToContext { context_id: "worker".into(), name: format!("port.onMessage:{port}"), args: vec![json!("early")] }));
+        // Only the opener's messages wait: the peer cannot post before it accepted.
+        assert_eq!(m.post("worker", port, json!("late")).len(), 1);
+    }
+
+    #[test]
+    fn another_extension_gets_the_external_events() {
+        const F: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let mut m = setup();
+        m.open_context(MsgContext { extension_id: F.into(), ..ctx("other", Kind::Worker, None, 0) });
+        let d = m.send("popup", 1, json!("hi"), Target::External(F.into()));
+        assert!(matches!(&d[0], Delivery::ToContext { context_id, name, .. } if context_id == "other" && name == "runtime.onMessageExternal"));
+        let (_, c) = m.connect("popup", "x", Target::External(F.into())).unwrap();
+        assert!(matches!(&c[0], Delivery::ToContext { name, .. } if name == "runtime.onConnectExternal"));
+        // An extension that is not running cannot be reached.
+        let none = m.send("popup", 2, json!("hi"), Target::External("c".repeat(32)));
+        assert!(matches!(&none[0], Delivery::Reply { result: Err(_), .. }));
     }
 
     #[test]

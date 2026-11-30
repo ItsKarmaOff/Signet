@@ -47,36 +47,24 @@ pub(super) fn is_data_namespace(ns: &str) -> bool {
     matches!(ns, "cookies" | "browsingData" | "contentSettings" | "history" | "bookmarks" | "topSites" | "sessions" | "search" | "readingList")
 }
 
-impl ExtensionHost {
-    pub(super) fn register_data_methods(&mut self) {
-        let t = &mut self.table;
-        for m in COOKIE_METHODS {
-            t.register(&["cookies"], &format!("cookies.{m}"));
-        }
-        for m in BROWSING_METHODS {
-            t.register(&["browsingData"], &format!("browsingData.{m}"));
-        }
-        for (ty, _, _) in content_settings::TYPES {
-            for m in ["get", "set", "clear", "getResourceIdentifiers"] {
-                t.register(&["contentSettings"], &format!("contentSettings.{ty}.{m}"));
-            }
-        }
-        for m in HISTORY_METHODS {
-            t.register(&["history"], &format!("history.{m}"));
-        }
-        for m in BOOKMARK_METHODS {
-            t.register(&["bookmarks"], &format!("bookmarks.{m}"));
-        }
-        t.register(&["topSites"], "topSites.get");
-        for m in ["getRecentlyClosed", "restore", "getDevices"] {
-            t.register(&["sessions"], &format!("sessions.{m}"));
-        }
-        t.register(&["search"], "search.query");
-        for m in READING_METHODS {
-            t.register(&["readingList"], &format!("readingList.{m}"));
-        }
-    }
+/// Methods of one data namespace.
+pub(crate) fn methods_of(ns: &str) -> Vec<String> {
+    let names: Vec<String> = match ns {
+        "cookies" => COOKIE_METHODS.iter().map(|m| m.to_string()).collect(),
+        "browsingData" => BROWSING_METHODS.iter().map(|m| m.to_string()).collect(),
+        "contentSettings" => content_settings::TYPES.iter().flat_map(|(ty, _, _)| ["get", "set", "clear", "getResourceIdentifiers"].map(|m| format!("{ty}.{m}"))).collect(),
+        "history" => HISTORY_METHODS.iter().map(|m| m.to_string()).collect(),
+        "bookmarks" => BOOKMARK_METHODS.iter().map(|m| m.to_string()).collect(),
+        "topSites" => vec!["get".into()],
+        "sessions" => ["getRecentlyClosed", "restore", "getDevices"].map(String::from).to_vec(),
+        "search" => vec!["query".into()],
+        "readingList" => READING_METHODS.iter().map(|m| m.to_string()).collect(),
+        _ => vec![],
+    };
+    names.into_iter().map(|m| format!("{ns}.{m}")).collect()
+}
 
+impl ExtensionHost {
     /// Extensions that are loaded and hold `permission`.
     fn holders_of(&self, permission: &str) -> Vec<String> {
         self.registry
@@ -87,15 +75,15 @@ impl ExtensionHost {
     }
 
     /// Answers or forwards a call of the data namespaces. None: the answer comes later through `tab_action_done`.
-    pub(super) fn data_call(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value) -> (Option<CrxResult>, Vec<Effect>) {
+    pub(crate) fn data_call(&mut self, call: &Call, method: &str, args: &[Value], manifest: &Value) -> (Option<CrxResult>, Vec<Effect>) {
         let ext = call.extension_id.as_str();
         let ns = method.split('.').next().unwrap_or("");
         let now = self.now() as f64;
         let mut fx = Vec::new();
         let access = self.access_of(ext, manifest);
         let forward = |this: &mut ExtensionHost, args: Vec<Value>, fx: &mut Vec<Effect>| {
-            this.tab_calls.insert(call.id);
-            fx.push(Effect::TabAction { call_id: call.id, extension_id: ext.to_string(), method: method.to_string(), args });
+            this.browser_calls.insert(call.id, crate::api::browser::Pending::Plain);
+            fx.push(Effect::Browser { call_id: call.id, extension_id: ext.to_string(), op: crate::api::browser::BrowserOp::Data { method: method.to_string(), args } });
         };
         let result = match ns {
             "contentSettings" => {
@@ -213,16 +201,10 @@ mod tests {
         fn active_tab(&self, _: Option<i64>) -> Option<TabInfo> {
             None
         }
-        fn capture(&self, _: i64, _: &str, _: i64) -> Result<String, String> {
-            Err("no".into())
-        }
         fn insert_css(&self, _: i64, _: &str, _: &str) -> Result<String, String> {
             Err("no".into())
         }
         fn remove_css(&self, _: i64, _: &str) {}
-        fn page_language(&self, _: i64) -> Result<String, String> {
-            Err("no".into())
-        }
         fn activate_at(&self, _: i64, _: Option<i64>) -> Option<Value> {
             None
         }
@@ -278,7 +260,7 @@ mod tests {
         let fx = call(&mut h, &id, "cookies.get", json!([{ "url": "https://other.org/", "name": "a" }]));
         assert_eq!(reply_of(&fx), Some(CrxResult::err("No host permissions for cookies at url: \"https://other.org/\".")));
         let fx = call(&mut h, &id, "cookies.get", json!([{ "url": "https://example.com/", "name": "a" }]));
-        let Some(Effect::TabAction { method, args, .. }) = fx.iter().find(|e| matches!(e, Effect::TabAction { .. })) else { panic!("no tab action") };
+        let Some(Effect::Browser { op: crate::api::browser::BrowserOp::Data { method, args }, .. }) = fx.iter().find(|e| matches!(e, Effect::Browser { .. })) else { panic!("no browser op") };
         assert_eq!(method, "cookies.get");
         assert_eq!(args[1]["access"]["origins"], json!(["https://example.com/*"]));
         assert_eq!(args[1]["ext"], json!(id));

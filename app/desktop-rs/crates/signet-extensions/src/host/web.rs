@@ -76,30 +76,17 @@ fn err(e: ApiError) -> CrxResult {
     CrxResult::err(e.0)
 }
 
+/// Methods of webRequest, webNavigation and downloads (the proxy auth ones of webRequest belong to the broker).
+pub(crate) fn methods_of(ns: &str) -> Vec<String> {
+    let list: &[&str] = match ns {
+        "webRequest" => &REQUEST_METHODS,
+        "webNavigation" => &["getFrame", "getAllFrames", "__addListener", "__removeListener"],
+        _ => &DOWNLOAD_METHODS,
+    };
+    list.iter().map(|m| format!("{ns}.{m}")).collect()
+}
+
 impl ExtensionHost {
-    pub(super) fn web_register_methods(&mut self) {
-        for m in REQUEST_METHODS {
-            self.table.register(&["webRequest"], &format!("webRequest.{m}"));
-        }
-        for m in ["getFrame", "getAllFrames", "__addListener", "__removeListener"] {
-            self.table.register(&["webNavigation"], &format!("webNavigation.{m}"));
-        }
-        for m in DOWNLOAD_METHODS {
-            self.table.register(&["downloads"], &format!("downloads.{m}"));
-        }
-    }
-
-    /// Methods of these namespaces, except the proxy auth ones the broker owns.
-    pub(super) fn web_handles(&self, method: &str) -> bool {
-        let Some((ns, name)) = method.split_once('.') else { return false };
-        match ns {
-            "webRequest" => REQUEST_METHODS.contains(&name),
-            "webNavigation" => ["getFrame", "getAllFrames", "__addListener", "__removeListener"].contains(&name),
-            "downloads" => DOWNLOAD_METHODS.contains(&name),
-            _ => false,
-        }
-    }
-
     fn rank_of(&self, ext: &str) -> u32 {
         self.registry.enabled().position(|i| i.id == ext).map(|p| p as u32 + 1).unwrap_or(0)
     }
@@ -138,7 +125,7 @@ impl ExtensionHost {
     }
 
     /// A call to one of the three namespaces (permission already checked by the table).
-    pub(super) fn web_call(&mut self, call: &Call, method: &str, args: &[Value], tabs: &dyn TabHost, fx: &mut Vec<Effect>) -> CrxResult {
+    pub(crate) fn web_call(&mut self, call: &Call, method: &str, args: &[Value], tabs: &dyn TabHost, fx: &mut Vec<Effect>) -> CrxResult {
         let ext = call.extension_id.as_str();
         let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
         let now = self.now();
@@ -455,16 +442,10 @@ mod tests {
         fn active_tab(&self, _: Option<i64>) -> Option<TabInfo> {
             self.tab(7)
         }
-        fn capture(&self, _: i64, _: &str, _: i64) -> Result<String, String> {
-            Err("no".into())
-        }
         fn insert_css(&self, _: i64, _: &str, _: &str) -> Result<String, String> {
             Ok("k".into())
         }
         fn remove_css(&self, _: i64, _: &str) {}
-        fn page_language(&self, _: i64) -> Result<String, String> {
-            Ok("en".into())
-        }
         fn activate_at(&self, _: i64, _: Option<i64>) -> Option<Value> {
             None
         }

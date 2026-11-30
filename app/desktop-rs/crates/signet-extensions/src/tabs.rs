@@ -69,13 +69,9 @@ pub trait TabHost: Send + Sync {
     fn tab(&self, tab_id: i64) -> Option<TabInfo>;
     /// Active tab of a window (the current one when `window_id` is None).
     fn active_tab(&self, window_id: Option<i64>) -> Option<TabInfo>;
-    /// Screenshot of the displayed tab as a data URL (`jpeg` with quality 0-100, or `png`).
-    fn capture(&self, tab_id: i64, format: &str, quality: i64) -> Result<String, String>;
     /// Injects a stylesheet; returns a key to remove it later.
     fn insert_css(&self, tab_id: i64, css: &str, origin: &str) -> Result<String, String>;
     fn remove_css(&self, tab_id: i64, key: &str);
-    /// Result of evaluating the language probe script in the tab.
-    fn page_language(&self, tab_id: i64) -> Result<String, String>;
     /// Activates the tab at `index` in the bar's order; returns the window as `windows.Window`, None if there is no such tab.
     fn activate_at(&self, index: i64, window_id: Option<i64>) -> Option<Value>;
     /// Ids of every tab, in the bar's order (for `tabs.query`).
@@ -86,7 +82,7 @@ pub trait TabHost: Send + Sync {
     fn read_extension_file(&self, extension_id: &str, file: &str) -> Result<String, String>;
 }
 
-/// Script the browser layer evaluates for `page_language`.
+/// Script the browser evaluates for `BrowserOp::DetectLanguage`.
 pub const LANGUAGE_PROBE: &str = r#"(document.documentElement && document.documentElement.lang) || (document.querySelector('meta[http-equiv="content-language" i]') || {}).content || ''"#;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,13 +204,19 @@ impl TabsExtras {
         Ok(tab)
     }
 
-    pub fn capture(&self, host: &dyn TabHost, access: &Access, ext: &str, first: &Value, second: &Value) -> ApiResult<String> {
-        let args = parse_capture_args(first, second)?;
-        let tab = host.active_tab(args.window_id).ok_or_else(|| ApiError::new(NO_TAB))?;
+    /// `captureVisibleTab`: the tab to photograph (the active one of the window) when the extension may see it. The
+    /// screenshot itself is a browser operation (`BrowserOp::CaptureVisibleTab`).
+    pub fn plan_capture(&self, host: &dyn TabHost, access: &Access, ext: &str, window_id: Option<i64>) -> ApiResult<TabInfo> {
+        let tab = host.active_tab(window_id).ok_or_else(|| ApiError::new(NO_TAB))?;
         if !can_access_url(access, ext, &tab.url) {
             return Err(ApiError::new("Either the '<all_urls>' or 'activeTab' permission is required."));
         }
-        host.capture(tab.id, &args.format, args.quality).map_err(ApiError::new)
+        Ok(tab)
+    }
+
+    /// `detectLanguage`: the tab to probe (the active one without an id). The probe is a browser operation.
+    pub fn plan_language(&self, host: &dyn TabHost, tab_id: &Value) -> ApiResult<TabInfo> {
+        Self::tab(host, tab_id)
     }
 
     pub fn highlight(&self, host: &dyn TabHost, info: &Value) -> ApiResult<Value> {
@@ -248,20 +250,13 @@ impl TabsExtras {
         Ok(())
     }
 
-    pub fn detect_language(&self, host: &dyn TabHost, tab_id: &Value) -> ApiResult<String> {
-        let tab = Self::tab(host, tab_id)?;
-        Ok(host.page_language(tab.id).map(|raw| primary_language(&raw)).unwrap_or_else(|_| "und".into()))
-    }
-
     /// Router dispatch of the `tabs.*` members implemented here.
     pub fn call(&mut self, host: &dyn TabHost, access: &Access, ext: &str, method: &str, args: &[Value]) -> ApiResult<Value> {
         let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
         match method {
-            "tabs.captureVisibleTab" => self.capture(host, access, ext, &a(0), &a(1)).map(|s| json!(s)),
             "tabs.highlight" => self.highlight(host, &a(0)),
             "tabs.insertCSS" => self.insert_css(host, access, ext, &a(0), &a(1)).map(|_| Value::Null),
             "tabs.removeCSS" => self.remove_css(host, access, ext, &a(0), &a(1)).map(|_| Value::Null),
-            "tabs.detectLanguage" => self.detect_language(host, &a(0)).map(|s| json!(s)),
             _ => Err(ApiError::new(format!("Unknown Extension API - {method}"))),
         }
     }
@@ -332,11 +327,10 @@ mod tests {
     struct Fake {
         url: String,
         log: Mutex<Vec<String>>,
-        lang: Result<String, String>,
     }
     impl Fake {
         fn new(url: &str) -> Self {
-            Fake { url: url.into(), log: Mutex::new(vec![]), lang: Ok("fr-CA".into()) }
+            Fake { url: url.into(), log: Mutex::new(vec![]) }
         }
         fn info(&self) -> TabInfo {
             TabInfo { id: 7, url: self.url.clone(), active: true, ..Default::default() }
@@ -349,9 +343,6 @@ mod tests {
         fn active_tab(&self, _: Option<i64>) -> Option<TabInfo> {
             Some(self.info())
         }
-        fn capture(&self, _: i64, format: &str, quality: i64) -> Result<String, String> {
-            Ok(if format == "png" { "data:image/png;base64,PNG".into() } else { format!("jpeg{quality}") })
-        }
         fn insert_css(&self, _: i64, css: &str, origin: &str) -> Result<String, String> {
             let mut l = self.log.lock().unwrap();
             let key = format!("key{}", l.len() + 1);
@@ -360,9 +351,6 @@ mod tests {
         }
         fn remove_css(&self, _: i64, key: &str) {
             self.log.lock().unwrap().push(format!("remove {key}"));
-        }
-        fn page_language(&self, _: i64) -> Result<String, String> {
-            self.lang.clone()
         }
         fn activate_at(&self, index: i64, _: Option<i64>) -> Option<Value> {
             (index < 3).then(|| json!({ "id": 1 }))
@@ -373,21 +361,21 @@ mod tests {
     }
 
     #[test]
-    fn capture_returns_jpeg_by_default_and_png_on_request() {
+    fn capture_plans_the_active_tab_of_the_window() {
         let h = Fake::new("https://a.test/page");
         let t = TabsExtras::default();
         let acc = access(&[], &["<all_urls>"]);
-        assert_eq!(t.capture(&h, &acc, ID, &Value::Null, &json!({ "quality": 10 })).unwrap(), "jpeg10");
-        assert_eq!(t.capture(&h, &acc, ID, &json!(1), &json!({ "format": "png" })).unwrap(), "data:image/png;base64,PNG");
+        assert_eq!(t.plan_capture(&h, &acc, ID, None).unwrap().id, 7);
+        assert_eq!(t.plan_capture(&h, &acc, ID, Some(3)).unwrap().id, 7);
     }
 
     #[test]
     fn capture_needs_all_urls_active_tab_or_a_host_pattern() {
         let h = Fake::new("https://a.test/page");
         let t = TabsExtras::default();
-        assert!(t.capture(&h, &access(&["tabs"], &[]), ID, &Value::Null, &Value::Null).unwrap_err().0.contains("permission"));
-        assert!(t.capture(&h, &access(&["activeTab"], &[]), ID, &Value::Null, &Value::Null).is_ok());
-        assert!(t.capture(&h, &access(&[], &["https://a.test/*"]), ID, &Value::Null, &Value::Null).is_ok());
+        assert!(t.plan_capture(&h, &access(&["tabs"], &[]), ID, None).unwrap_err().0.contains("permission"));
+        assert!(t.plan_capture(&h, &access(&["activeTab"], &[]), ID, None).is_ok());
+        assert!(t.plan_capture(&h, &access(&[], &["https://a.test/*"]), ID, None).is_ok());
     }
 
     #[test]
@@ -411,12 +399,14 @@ mod tests {
     }
 
     #[test]
-    fn detect_language_reads_the_page_language() {
-        let mut h = Fake::new("https://a.test/page");
+    fn detect_language_plans_the_tab_and_the_probe_result_maps_to_a_code() {
+        let h = Fake::new("https://a.test/page");
         let t = TabsExtras::default();
-        assert_eq!(t.detect_language(&h, &json!(7)).unwrap(), "fr");
-        h.lang = Err("x".into());
-        assert_eq!(t.detect_language(&h, &Value::Null).unwrap(), "und");
+        assert_eq!(t.plan_language(&h, &json!(7)).unwrap().id, 7);
+        assert_eq!(t.plan_language(&h, &Value::Null).unwrap().id, 7);
+        assert!(t.plan_language(&h, &json!(9)).is_err());
+        assert_eq!(primary_language("fr-CA"), "fr");
+        assert_eq!(primary_language(""), "und");
     }
 
     #[test]
