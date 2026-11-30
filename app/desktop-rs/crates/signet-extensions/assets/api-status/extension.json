@@ -1,18 +1,5 @@
 {
-  "status": "partial",
-  "notes": "",
-  "members": {
-    "getExtensionTabs": {
-      "status": "stub",
-      "notes": ""
-    },
-    "sendRequest": {
-      "status": "stub",
-      "notes": ""
-    },
-    "setUpdateUrlData": {
-      "status": "stub",
-      "notes": ""
-    }
-  }
+  "status": "implemented",
+  "notes": "MV2 leftovers. getViews lists the calling window only, getBackgroundPage answers for the background itself (null elsewhere), sendRequest throws Chrome's deprecation text.",
+  "members": {}
 }

@@ -70,7 +70,11 @@
     return typeof ArrayBuffer !== 'undefined' && (v instanceof ArrayBuffer || (ArrayBuffer.isView && ArrayBuffer.isView(v)))
   }
   function clone(v) {
-    return v !== null && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v
+    if (v === null || typeof v !== 'object') return v
+    // The window of the page itself (extension.getViews, getBackgroundPage) is a live object, not data.
+    if (v === globalThis) return v
+    if (Array.isArray(v) && v.indexOf(globalThis) >= 0) return v.map(clone)
+    return JSON.parse(JSON.stringify(v))
   }
   function define(obj, key, value, enumerable) {
     Object.defineProperty(obj, key, { value: value, enumerable: enumerable !== false, configurable: true, writable: true })
@@ -328,7 +332,7 @@
       if (alt.matches && featureContext === 'web_page' && !matchesPage(alt.matches)) return false
       if (alt.mv && (manifestVersion < alt.mv[0] || manifestVersion > alt.mv[1])) return false
       if (alt.platforms && alt.platforms.indexOf(platform) < 0) return false
-      if (alt.noServiceWorker && kind === 'worker') return false
+      if (alt.noServiceWorker && kind === 'worker' && manifestVersion >= 3) return false // an MV2 background is a page
       if (alt.unpacked && config.unpacked === false) return false
       if (alt.developerMode && config.developerMode === false) return false
       // Delegated availability checks (userScripts needs developer mode, management for web pages...) are answered by the host.

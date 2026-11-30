@@ -45,10 +45,15 @@ pub(crate) mod scripting_ext;
 pub(crate) mod web;
 pub use web::{NavEvent, WebApis, WebEffect};
 pub(crate) mod data_calls;
+pub(crate) mod external;
+pub(crate) mod lifecycle;
 pub(crate) mod native;
 pub(crate) mod rtstate;
+pub(crate) mod shared_modules;
+pub use external::WebPageCtx;
 use rtstate::RtState;
 pub use native::NativeOp;
+pub use rtstate::{AuthSpec, RtAnswer, RtOp, WebAuthOutcome};
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
 const WATCHED_PERMISSIONS: [&str; 7] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads", "management"];
@@ -174,8 +179,8 @@ pub enum Effect {
     OpenUrl { url: String },
     /// webRequest, webNavigation and downloads (see `host/web.rs`).
     Web(WebEffect),
-    /// A native messaging host process to start, write to or stop.
-    Native(NativeOp),
+    /// Work of the runtime, native messaging and identity APIs that only the app can do (see [`RtOp`]).
+    Rt(RtOp),
     /// Development log line.
     Log(String),
 }
@@ -269,7 +274,6 @@ pub struct ExtensionHost {
     pub(crate) auth: ProxyAuthBroker,
     pub(crate) messaging: Messaging,
     pub(crate) stubs: StubRegistry,
-    pub(crate) uninstall_urls: HashMap<String, String>,
     /// Calls waiting for an answer.
     pub(crate) perm_calls: HashMap<u64, u64>,
     pub(crate) offscreen_calls: HashMap<String, u64>,
@@ -370,7 +374,6 @@ impl ExtensionHost {
             auth,
             messaging: Messaging::new(),
             stubs: StubRegistry::default(),
-            uninstall_urls: HashMap::new(),
             perm_calls: HashMap::new(),
             offscreen_calls: HashMap::new(),
             browser_calls: HashMap::new(),
@@ -385,7 +388,7 @@ impl ExtensionHost {
             last_commands_key: String::new(),
             data: data_calls::DataApis::new(&data),
             native_locations: crate::native_messaging::manifest::locations(cfg.platform, home_dir().as_deref(), &data),
-            rt: RtState::default(),
+            rt: RtState::new(&data),
             out,
             shared,
             cfg,
@@ -424,9 +427,13 @@ impl ExtensionHost {
             fx.extend(self.load_unpacked(&path, false, false));
         }
         self.collect_garbage();
+        let updated = self.browser_updated();
         for id in self.active.clone() {
+            if updated {
+                self.out.emit(&id, "runtime.onInstalled", vec![json!({ "reason": "chrome_update" })], true, true);
+            }
             self.out.emit(&id, "runtime.onStartup", vec![], true, true);
-            self.loaded(&id, "startup");
+            self.loaded(&id, if updated { "browser_update" } else { "startup" });
         }
         self.pump(&mut fx);
         fx
@@ -512,7 +519,7 @@ impl ExtensionHost {
         self.alarms.scheduler.remove(id);
         self.storage.forget(id);
         self.scripts.remove(id);
-        self.uninstall_urls.remove(id);
+        self.rt.uninstall_urls.remove(id);
         self.listeners.forget(id);
     }
 
@@ -548,7 +555,9 @@ impl ExtensionHost {
     /// accepted `describe_install` lines before (the app shows the dialog with the manifest from the store page).
     pub fn install_from_store(&mut self, fetcher: &dyn Fetcher, id: &str) -> Result<Vec<Effect>, CrxError> {
         let installed = install_from_store(fetcher, id, &self.cfg.prodversion, self.registry.extensions_dir())?;
-        Ok(self.register_installed(installed.id, installed.dir))
+        let mut fx = self.install_missing_imports(fetcher, &installed.dir)?;
+        fx.extend(self.register_installed(installed.id, installed.dir));
+        Ok(fx)
     }
 
     /// Installs a CRX file already in memory (backup restore, drag and drop).
@@ -569,6 +578,10 @@ impl ExtensionHost {
         let now = self.now();
         self.registry.add(item, now);
         self.registry.flush();
+        fx.extend(self.link_shared_modules(&id).into_iter().map(Effect::Log));
+        if self.registry.get(&id).is_some_and(Self::is_shared_module) {
+            fx.extend(self.shared_module_updated(&id, previous.as_deref()));
+        }
         // An installed, imported or restored extension is never pinned by default.
         self.activate(&id, &mut fx);
         let details = match previous {
@@ -604,8 +617,10 @@ impl ExtensionHost {
             return self.remove_unpacked(&path);
         }
         self.deactivate(id, &mut fx);
+        let goodbye = self.uninstall_url(id).map(String::from);
         if self.registry.remove(id).is_some() {
             self.forget_data(id);
+            fx.extend(goodbye.map(|url| Effect::OpenUrl { url }));
             self.registry.flush();
             if self.pinned.iter().any(|p| p == id) {
                 self.pinned = crate::registry::set_pinned(&self.pinned, id, false);
@@ -708,8 +723,10 @@ impl ExtensionHost {
         self.unpacked_paths = list.clone();
         if let Some(id) = id {
             self.deactivate(&id, &mut fx);
+            let goodbye = self.uninstall_url(&id).map(String::from);
             self.registry.remove(&id);
             self.forget_data(&id);
+            fx.extend(goodbye.map(|url| Effect::OpenUrl { url }));
             self.management_event("management.onUninstalled", vec![json!(id)]);
         }
         fx.push(Effect::UnpackedPathsChanged(list));
@@ -725,7 +742,10 @@ impl ExtensionHost {
         let commands: HashMap<String, Vec<Value>> = self.commands.list_all().into_iter().map(|(id, l)| (id, l.iter().map(|c| c.to_json()).collect())).collect();
         let failed = self.unpacked.failures(&self.unpacked_paths);
         let unpacked = &self.unpacked;
-        self.registry.infos(&commands, &|id| unpacked.path_of(id).map(|p| unpacked.state_of(p)), failed)
+        let mut infos = self.registry.infos(&commands, &|id| unpacked.path_of(id).map(|p| unpacked.state_of(p)), failed);
+        // Shared modules are files for other extensions, not extensions the user manages.
+        infos.retain(|i| !self.registry.get(&i.id).is_some_and(Self::is_shared_module));
+        infos
     }
 
     pub fn pinned(&self) -> &[String] {
@@ -1127,6 +1147,7 @@ impl ExtensionHost {
     pub fn flush(&mut self) {
         self.flush_due();
         self.storage.flush();
+        self.rt.uninstall_urls.flush();
     }
 
     // ---------------------------------------------------------------- pumping
@@ -1282,7 +1303,7 @@ impl ExtensionHost {
                 vec![reply(call_id, CrxResult::ok(json!(status)))]
             }
             "management.getAll" => {
-                let all: Vec<Value> = self.registry.list().iter().map(|i| self.management_info(i)).collect();
+                let all: Vec<Value> = self.management_all();
                 vec![reply(call_id, CrxResult::ok(Value::Array(all)))]
             }
             "management.get" => match self.registry.get(a(0).as_str().unwrap_or("")) {
@@ -1425,13 +1446,17 @@ impl ExtensionHost {
         for d in ds.iter_mut() {
             if let Delivery::ToContext { name, args, .. } = d {
                 let sender = match name.as_str() {
-                    "runtime.onMessage" | "runtime.onMessageExternal" => args.get_mut(1),
-                    "runtime.onConnect" | "runtime.onConnectExternal" => args.get_mut(0).and_then(|i| i.get_mut("sender")),
+                    "runtime.onMessage" | "runtime.onMessageExternal" | "runtime.onUserScriptMessage" => args.get_mut(1),
+                    "runtime.onConnect" | "runtime.onConnectExternal" | "runtime.onUserScriptConnect" => args.get_mut(0).and_then(|i| i.get_mut("sender")),
                     _ => None,
                 };
                 if let Some(s) = sender {
                     if let Some(tab) = s.get("tabId").and_then(|t| t.as_i64()).and_then(full) {
                         s["tab"] = tab;
+                    }
+                    // `tabId` only served to find the tab: it is not a field of `runtime.MessageSender`.
+                    if let Some(o) = s.as_object_mut() {
+                        o.remove("tabId");
                     }
                 }
             }
@@ -1463,7 +1488,7 @@ impl ExtensionHost {
 
     /// URL to open after an uninstall (`runtime.setUninstallURL`), if the extension set one.
     pub fn uninstall_url(&self, id: &str) -> Option<&str> {
-        self.uninstall_urls.get(id).map(|s| s.as_str())
+        self.rt.uninstall_urls.get(id)
     }
 
     /// All the messages of the interface locale for `chrome.i18n.getMessage` (merged with the default locale).

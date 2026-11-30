@@ -1,5 +1,10 @@
 {
-  "status": "stub",
-  "notes": "",
-  "members": {}
+  "status": "partial",
+  "notes": "No Google account in Signet: getAuthToken, getProfileUserInfo and the cache calls answer like Chrome with nobody signed in. launchWebAuthFlow opens the page in a tab (interactive) or in a hidden view (non interactive) and ends at https://<id>.chromiumapp.org/.",
+  "members": {
+    "onSignInChanged": {
+      "status": "stub",
+      "notes": ""
+    }
+  }
 }

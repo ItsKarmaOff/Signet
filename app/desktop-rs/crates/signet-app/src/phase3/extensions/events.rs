@@ -12,6 +12,7 @@ use signet_web::{ViewId, WebEvent};
 
 use super::bridge::{extension_id_of, frame_number, parse_message, tab_number, unwrap_content, Msg, SIZE_CHANNEL};
 use super::ctx::Kind;
+use super::ops_native;
 use super::shared::{Inbox, Shared};
 use super::tabhost::{snapshot, HostAction};
 use super::{ReplyTo, TabSig};
@@ -23,6 +24,8 @@ const MAX_PENDING_REPLIES: usize = 4000;
 impl Core {
     pub(super) fn ext_web_event(&mut self, ev: &WebEvent) {
         let Some(shared) = self.ext_shared() else { return };
+        self.ext_auth_event(&shared, ev);
+        self.ext_web_page_event(&shared, ev);
         match ev {
             WebEvent::PageMessage { view, frame_url, is_main_frame, channel, payload, frame_id, .. } => match channel.as_str() {
                 "signet-crx" => self.ext_message(&shared, *view, frame_url, frame_id, *is_main_frame, payload),
@@ -152,7 +155,10 @@ impl Core {
             return;
         }
         let Some((ext, context, mut inner)) = self.ext_sender(shared, view, frame_url, frame_id, &msg) else {
-            self.log(format!("extensions: refused a message from {frame_url}"));
+            // A web page of an `externally_connectable` extension, or nobody we know.
+            if !self.ext_web_message(shared, call_id, view, frame_url, frame_id, is_main, &msg, reply_to) {
+                self.log(format!("extensions: refused a message from {frame_url}"));
+            }
             return;
         };
         if inner.method == "runtime.__openContext" {
@@ -254,6 +260,8 @@ impl Core {
         let Some(shared) = self.ext_shared() else { return };
         self.ext_refresh_views(&shared);
         self.ext_drain_web(&shared);
+        ops_native::publish_languages(&self.state().settings.languages);
+        self.ext_auth_tick(&shared);
         for item in shared.take_inbox() {
             let fx = match item {
                 Inbox::Permission { ticket, allowed } => shared.host().permission_answer(ticket, allowed),
@@ -275,6 +283,7 @@ impl Core {
                     }
                 }
                 Inbox::Unpacked(None) => vec![],
+                Inbox::Rt(answer) => shared.host().rt_answer(answer),
                 Inbox::Data { call, events } => {
                     let mut host = shared.host();
                     let mut fx = host.data_events(events);

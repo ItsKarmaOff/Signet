@@ -2,16 +2,17 @@
 
 use super::{errors, ApiNamespace, CallCx, Reply};
 use crate::commands::CommandPlatform;
-use crate::context_kind::ContextKind;
+use crate::context_kind::{ContextKind, PageType};
 use crate::contexts::{background_context, filter_contexts, page_context, ExtensionContext};
 use crate::host::{Effect, ExtensionHost};
 use crate::manifest::BackgroundEntry;
 use crate::messaging::{Kind, MsgContext, Target};
+use crate::tabs::TabHost;
 use serde_json::{json, Value};
 
 pub struct Runtime;
 
-const PUBLIC: [&str; 9] = ["getContexts", "sendMessage", "connect", "openOptionsPage", "reload", "setUninstallURL", "getPlatformInfo", "connectNative", "sendNativeMessage"];
+const PUBLIC: [&str; 10] = ["getContexts", "sendMessage", "connect", "openOptionsPage", "reload", "setUninstallURL", "getPlatformInfo", "connectNative", "sendNativeMessage", "requestUpdateCheck"];
 const INTERNAL: [&str; 7] = ["__reply", "__accept", "__decline", "__portPost", "__portClose", "__openContext", "__closeContext"];
 
 impl ApiNamespace for Runtime {
@@ -32,15 +33,19 @@ impl ApiNamespace for Runtime {
         let a = |i: usize| args.get(i).unwrap_or(&Value::Null);
         let ctx_id = cx.ctx.id.as_str();
         match method {
-            "runtime.getContexts" => Reply::json(Value::Array(filter_contexts(contexts_of(host, ext), a(0)))),
+            "runtime.getContexts" => Reply::json(Value::Array(filter_contexts(contexts_of(host, ext, cx.tabs), a(0)))),
             "runtime.__openContext" => {
                 // The kind comes from what the app knows about the frame, never from the payload.
                 let kind = match cx.ctx.kind {
                     ContextKind::Worker => Kind::Worker,
-                    ContextKind::ContentScript | ContextKind::UserScript => Kind::ContentScript,
+                    ContextKind::ContentScript => Kind::ContentScript,
+                    ContextKind::UserScript => Kind::UserScript,
                     _ => Kind::Page,
                 };
                 let info = a(0);
+                if let Some(t) = host.page_type_of(ext, cx.ctx) {
+                    host.rt.page_types.insert(ctx_id.to_string(), t);
+                }
                 host.messaging.open_context(MsgContext {
                     id: ctx_id.to_string(),
                     kind,
@@ -52,6 +57,7 @@ impl ApiNamespace for Runtime {
                 Reply::ok()
             }
             "runtime.__closeContext" => {
+                host.rt.page_types.remove(ctx_id);
                 let d = host.messaging.close_context(ctx_id);
                 host.deliveries(d, fx);
                 Reply::ok()
@@ -126,30 +132,22 @@ impl ApiNamespace for Runtime {
                 Reply::ok()
             }
             "runtime.reload" => {
-                if let Some(i) = host.registry.get(ext) {
-                    fx.push(Effect::ReloadExtension { id: ext.to_string(), dir: i.dir.clone() });
-                }
+                fx.extend(host.reload_extension(ext));
                 Reply::ok()
             }
-            "runtime.setUninstallURL" => {
-                match a(0).as_str() {
-                    Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
-                        host.uninstall_urls.insert(ext.to_string(), u.to_string());
-                    }
-                    _ => {
-                        host.uninstall_urls.remove(ext);
-                    }
-                }
-                Reply::ok()
-            }
+            "runtime.requestUpdateCheck" => host.request_update_check(ext, cx.call.id, fx),
+            "runtime.setUninstallURL" => match set_uninstall_url(host, ext, a(0).as_str().unwrap_or("")) {
+                Ok(()) => Reply::ok(),
+                Err(e) => Reply::err(e),
+            },
             "runtime.getPlatformInfo" => {
                 let os = match host.cfg.platform {
                     CommandPlatform::Darwin => "mac",
                     CommandPlatform::Win32 => "win",
                     CommandPlatform::Linux => "linux",
                 };
-                let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86-64" };
-                Reply::json(json!({ "os": os, "arch": arch, "nacl_arch": arch }))
+                let (arch, nacl) = platform_arch();
+                Reply::json(json!({ "os": os, "arch": arch, "nacl_arch": nacl }))
             }
             _ => Reply::err(errors::not_supported(method)),
         }
@@ -177,12 +175,46 @@ fn route(host: &ExtensionHost, from: &str, target: Option<&str>) -> Result<Targe
     Ok(Target::External(id.to_string()))
 }
 
-/// Every context of the extension the host knows of, in `runtime.ExtensionContext` shape.
-fn contexts_of(host: &ExtensionHost, ext: &str) -> Vec<ExtensionContext> {
+/// `(arch, nacl_arch)` of the machine in the words of `runtime.PlatformArch` and `PlatformNaclArch`.
+fn platform_arch() -> (&'static str, &'static str) {
+    match std::env::consts::ARCH {
+        "aarch64" => ("arm64", "arm"),
+        "arm" => ("arm", "arm"),
+        "x86" => ("x86-32", "x86-32"),
+        "mips" => ("mips", "mips"),
+        "mips64" => ("mips64", "mips64"),
+        "riscv64" => ("riscv64", "x86-64"),
+        _ => ("x86-64", "x86-64"),
+    }
+}
+
+/// `runtime.setUninstallURL`: an empty string clears it, otherwise an http(s) address (Chrome's error texts).
+fn set_uninstall_url(host: &mut ExtensionHost, ext: &str, url: &str) -> Result<(), String> {
+    if url.is_empty() {
+        host.rt.uninstall_urls.remove(ext);
+        return Ok(());
+    }
+    let parsed = url::Url::parse(url).map_err(|_| format!("Invalid URL: \"{url}\"."))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Url does not have an http or https scheme.".into());
+    }
+    host.rt.uninstall_urls.set(ext, url);
+    Ok(())
+}
+
+/// Every context of the extension the host knows of, in `runtime.ExtensionContext` shape: its background, its offscreen
+/// document, and its open pages (popup, tabs, side panel). Content scripts are not contexts of the extension.
+fn contexts_of(host: &ExtensionHost, ext: &str, tabs: &dyn TabHost) -> Vec<ExtensionContext> {
     let mut out: Vec<ExtensionContext> = Vec::new();
-    if let Some(BackgroundEntry::ServiceWorker { path, .. }) = host.registry.get(ext).map(|i| i.manifest.background_entry()) {
+    let background = match host.registry.get(ext).map(|i| i.manifest.background_entry()) {
+        Some(BackgroundEntry::ServiceWorker { path, .. }) => Some(path),
+        Some(BackgroundEntry::Page(path)) => Some(path),
+        Some(BackgroundEntry::Scripts(list)) => list.first().cloned(),
+        _ => None,
+    };
+    if let Some(path) = background {
         if host.events.running_workers(ext) > 0 {
-            out.push(background_context(ext, &format!("chrome-extension://{ext}/{path}")));
+            out.push(background_context(ext, &format!("chrome-extension://{ext}/{}", path.trim_start_matches('/'))));
         }
     }
     out.extend(host.offscreen.contexts(ext));
@@ -192,11 +224,29 @@ fn contexts_of(host: &ExtensionHost, ext: &str) -> Vec<ExtensionContext> {
         if c.kind != Kind::Page || page_id.is_some_and(|p| host.offscreen.owns(p)) {
             continue;
         }
-        let kind = if popup.as_deref() == Some(c.url.split(['?', '#']).next().unwrap_or("")) { "POPUP" } else { "TAB" };
+        let known = host.rt.page_types.get(&c.id).copied();
+        let is_popup = known == Some(PageType::Popup) || (known.is_none() && popup.as_deref() == Some(c.url.split(['?', '#']).next().unwrap_or("")));
+        let kind = match known {
+            Some(PageType::Offscreen) => continue,
+            Some(PageType::SidePanel) => "SIDE_PANEL",
+            _ if is_popup => "POPUP",
+            _ => "TAB",
+        };
         let mut v = page_context(ext, page_id.unwrap_or(0), &c.url, kind);
-        if let (Some(tab), "TAB") = (c.tab_id, kind) {
-            v["tabId"] = json!(tab);
-            v["windowId"] = json!(1);
+        v["documentId"] = json!(c.document_id());
+        v["frameId"] = json!(c.frame_id);
+        let tab = c.tab_id.and_then(|t| tabs.tab(t));
+        match (kind, tab) {
+            ("TAB" | "SIDE_PANEL", Some(t)) => {
+                v["tabId"] = json!(t.id);
+                v["windowId"] = json!(t.window_id);
+            }
+            ("POPUP", _) => {
+                if let Some(t) = tabs.active_tab(None) {
+                    v["windowId"] = json!(t.window_id);
+                }
+            }
+            _ => {}
         }
         out.push(v);
     }

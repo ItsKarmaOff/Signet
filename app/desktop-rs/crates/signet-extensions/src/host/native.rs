@@ -4,6 +4,7 @@
 //! process does with [`ExtensionHost::native_event`]. The port lives in `Messaging` like any other; its peer is the
 //! pseudo context `native:<port>`.
 
+use super::rtstate::RtOp;
 use super::{Effect, ExtensionHost};
 use crate::common::CrxResult;
 use crate::native_messaging::manifest::{self, HostManifest};
@@ -45,9 +46,9 @@ impl ExtensionHost {
         let host = manifest::find(application, ext, &self.native_locations).map_err(String::from)?;
         let port = self.messaging.open_native_port(opener, application);
         let origin = manifest::origin_of(ext);
-        fx.push(Effect::Native(NativeOp::Start { port, host, origin }));
+        fx.push(Effect::Rt(RtOp::Native(NativeOp::Start { port, host, origin })));
         let call = one_shot.map(|(call, message)| {
-            fx.push(Effect::Native(NativeOp::Send { port, message }));
+            fx.push(Effect::Rt(RtOp::Native(NativeOp::Send { port, message })));
             call
         });
         self.rt.native.ports.insert(port, NativePort { opener: opener.to_string(), one_shot: call });
@@ -59,10 +60,10 @@ impl ExtensionHost {
         let Some(port) = peer.strip_prefix(PREFIX).and_then(|p| p.parse::<u64>().ok()) else { return };
         if name.starts_with("port.onMessage:") {
             if let Some(message) = args.into_iter().next() {
-                fx.push(Effect::Native(NativeOp::Send { port, message }));
+                fx.push(Effect::Rt(RtOp::Native(NativeOp::Send { port, message })));
             }
         } else if name.starts_with("port.onDisconnect:") && self.rt.native.ports.remove(&port).is_some() {
-            fx.push(Effect::Native(NativeOp::Stop { port }));
+            fx.push(Effect::Rt(RtOp::Native(NativeOp::Stop { port })));
         }
     }
 
@@ -76,7 +77,7 @@ impl ExtensionHost {
             (NativeEvent::Message(m), Some(call)) => {
                 self.rt.native.ports.remove(&port);
                 self.messaging.close_port(port, &me);
-                fx.push(Effect::Native(NativeOp::Stop { port }));
+                fx.push(Effect::Rt(RtOp::Native(NativeOp::Stop { port })));
                 fx.push(Effect::Reply { call_id: call, result: if m.is_null() { CrxResult::Ok(None) } else { CrxResult::ok(m) } });
             }
             (NativeEvent::Message(m), None) => {
@@ -122,7 +123,7 @@ mod tests {
     }
 
     fn natives(fx: &[Effect]) -> Vec<NativeOp> {
-        fx.iter().filter_map(|e| if let Effect::Native(n) = e { Some(n.clone()) } else { None }).collect()
+        fx.iter().filter_map(|e| if let Effect::Rt(RtOp::Native(n)) = e { Some(n.clone()) } else { None }).collect()
     }
 
     #[test]

@@ -26,7 +26,9 @@ mod action;
 mod alarms;
 mod data;
 mod dnr;
+mod extension;
 mod i18n;
+mod identity;
 mod internal;
 mod management;
 mod menus;
@@ -119,6 +121,8 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &storage::Storage,
         &runtime::Runtime,
         &i18n::I18n,
+        &identity::Identity,
+        &extension::Extension,
         &management::Management,
         &internal::Internal,
         &settings::Settings,
@@ -228,7 +232,8 @@ fn check_path(host: &ExtensionHost, unpacked: bool, ctx: &ApiContext, manifest: 
         platform: host.platform_name(),
         manifest,
         permissions: &access.permissions,
-        worker: ctx.kind == crate::context_kind::ContextKind::Worker,
+        // Only an MV3 background is a service worker; an MV2 one is a page.
+        worker: ctx.kind == crate::context_kind::ContextKind::Worker && manifest.get("manifest_version").and_then(|v| v.as_u64()).unwrap_or(2) >= 3,
         unpacked,
         page_url: &ctx.url,
         delegated: &delegated,

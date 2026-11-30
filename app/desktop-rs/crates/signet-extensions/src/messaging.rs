@@ -19,6 +19,10 @@ pub enum Kind {
     Worker,
     Page,
     ContentScript,
+    /// A frame of an ordinary web page talking to an extension that lists it in `externally_connectable`.
+    WebPage,
+    /// A user script (`chrome.userScripts`): its messages go to `onUserScriptMessage` and `onUserScriptConnect`.
+    UserScript,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,13 +48,23 @@ impl MsgContext {
 
     /// `runtime.MessageSender`. `tab` is a stub with the id and URL; the host swaps in the full `tabs.Tab`.
     pub fn sender(&self) -> Value {
-        let mut s = json!({ "id": self.extension_id, "url": self.url, "frameId": self.frame_id, "documentId": self.document_id(), "documentLifecycle": "active" });
+        let mut s = json!({ "url": self.url });
+        // A web page has no extension id; the background has no document.
+        if self.kind != Kind::WebPage {
+            s["id"] = json!(self.extension_id);
+        }
+        if self.kind != Kind::Worker {
+            s["documentId"] = json!(self.document_id());
+            s["documentLifecycle"] = json!("active");
+        }
+        // `frameId` and `tab` describe the tab's frame, so they come together.
         if let Some(t) = self.tab_id {
             s["tab"] = json!({ "id": t, "url": self.url });
             s["tabId"] = json!(t);
+            s["frameId"] = json!(self.frame_id);
         }
-        // A content script reports the origin of its page, an extension page its own.
-        let origin = if self.kind == Kind::ContentScript { url::Url::parse(&self.url).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null") } else { Some(format!("chrome-extension://{}", self.extension_id)) };
+        // A content script or a web page reports the origin of its page, an extension page its own.
+        let origin = if matches!(self.kind, Kind::ContentScript | Kind::WebPage | Kind::UserScript) { url::Url::parse(&self.url).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null") } else { Some(format!("chrome-extension://{}", self.extension_id)) };
         if let Some(o) = origin {
             s["origin"] = json!(o);
         }
@@ -144,7 +158,7 @@ impl Messaging {
             .values()
             .filter(|c| c.id != from.id && c.extension_id == if let Target::External(id) = target { id.as_str() } else { from.extension_id.as_str() })
             .filter(|c| match target {
-                Target::Extension | Target::External(_) => c.kind != Kind::ContentScript,
+                Target::Extension | Target::External(_) => !matches!(c.kind, Kind::ContentScript | Kind::WebPage | Kind::UserScript),
                 Target::Tab { tab_id, frame_id } => c.kind == Kind::ContentScript && c.tab_id == Some(*tab_id) && frame_id.is_none_or(|f| f == c.frame_id),
             })
             .map(|c| c.id.clone())
@@ -165,7 +179,11 @@ impl Messaging {
         self.next += 1;
         let token = self.next;
         self.pending.insert(token, Pending { call_id, remaining: to.iter().cloned().collect(), had_listener: false });
-        let name = if matches!(target, Target::External(_)) { "runtime.onMessageExternal" } else { "runtime.onMessage" };
+        let name = match (&target, sender.kind) {
+            (_, Kind::UserScript) => "runtime.onUserScriptMessage",
+            (Target::External(_), _) => "runtime.onMessageExternal",
+            _ => "runtime.onMessage",
+        };
         to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: name.into(), args: vec![message.clone(), sender.sender(), json!(token)] }).collect()
     }
 
@@ -207,7 +225,11 @@ impl Messaging {
         let id = self.next;
         self.ports.insert(id, Port { name: name.into(), opener: from.into(), peer: None, candidates: to.iter().cloned().collect(), early: vec![] });
         let info = json!({ "portId": id, "name": name, "sender": sender.sender() });
-        let event = if matches!(target, Target::External(_)) { "runtime.onConnectExternal" } else { "runtime.onConnect" };
+        let event = match (&target, sender.kind) {
+            (_, Kind::UserScript) => "runtime.onUserScriptConnect",
+            (Target::External(_), _) => "runtime.onConnectExternal",
+            _ => "runtime.onConnect",
+        };
         Ok((id, to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: event.into(), args: vec![info.clone()] }).collect()))
     }
 
@@ -410,6 +432,33 @@ mod tests {
         // An extension that is not running cannot be reached.
         let none = m.send("popup", 2, json!("hi"), Target::External("c".repeat(32)));
         assert!(matches!(&none[0], Delivery::Reply { result: Err(_), .. }));
+    }
+
+    #[test]
+    fn user_scripts_reach_the_user_script_events_only() {
+        let mut m = setup();
+        m.open_context(MsgContext { kind: Kind::UserScript, ..ctx("us", Kind::UserScript, Some(7), 0) });
+        let d = m.send("us", 1, json!("hi"), Target::Extension);
+        assert!(d.iter().all(|x| matches!(x, Delivery::ToContext { name, .. } if name == "runtime.onUserScriptMessage")));
+        assert!(d.iter().any(|x| matches!(x, Delivery::ToContext { context_id, .. } if context_id == "worker")));
+        let (_, c) = m.connect("us", "p", Target::Extension).unwrap();
+        assert!(c.iter().all(|x| matches!(x, Delivery::ToContext { name, .. } if name == "runtime.onUserScriptConnect")));
+        // Nobody sends to a user script with runtime.sendMessage, and a normal sender never reaches it.
+        let d = m.send("popup", 2, json!("x"), Target::Extension);
+        assert!(d.iter().all(|x| !matches!(x, Delivery::ToContext { context_id, .. } if context_id == "us")));
+    }
+
+    #[test]
+    fn senders_follow_chromes_fields() {
+        let m = setup();
+        let w = m.contexts_of(E).into_iter().find(|c| c.id == "worker").unwrap().sender();
+        assert!(w.get("documentId").is_none() && w.get("frameId").is_none() && w.get("tab").is_none(), "{w}");
+        assert_eq!(w["id"], E);
+        let web = MsgContext { kind: Kind::WebPage, extension_id: String::new(), url: "https://a.test/x".into(), ..ctx("web", Kind::WebPage, Some(3), 2) }.sender();
+        assert!(web.get("id").is_none());
+        assert_eq!((web["origin"].as_str(), web["frameId"].as_i64(), web["documentLifecycle"].as_str()), (Some("https://a.test"), Some(2), Some("active")));
+        let popup = m.contexts_of(E).into_iter().find(|c| c.id == "popup").unwrap().sender();
+        assert!(popup.get("frameId").is_none(), "no tab, no frame id");
     }
 
     #[test]

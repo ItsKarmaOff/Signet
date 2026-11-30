@@ -37,7 +37,7 @@ impl ApiNamespace for Management {
         let a = |i: usize| args.get(i).unwrap_or(&Value::Null);
         let id_arg = a(0).as_str().unwrap_or("");
         match method {
-            "management.getAll" => Reply::json(Value::Array(host.registry.list().iter().map(|i| host.management_info(i)).collect())),
+            "management.getAll" => Reply::json(Value::Array(host.management_all())),
             "management.getSelf" => match host.registry.get(cx.ext) {
                 Some(i) => Reply::json(host.management_info(i)),
                 None => Reply::json(Value::Null),
@@ -148,6 +148,11 @@ fn warning_text(l: &PermissionLine) -> Option<String> {
 }
 
 impl ExtensionHost {
+    /// `ExtensionInfo` of every installed extension (shared modules are not extensions the caller sees).
+    pub(crate) fn management_all(&self) -> Vec<Value> {
+        self.registry.list().iter().filter(|i| !Self::is_shared_module(i)).map(|i| self.management_info(i)).collect()
+    }
+
     /// `chrome.management.ExtensionInfo` of an installed extension (store pages, `management.*`).
     pub(crate) fn management_info(&self, i: &Installed) -> Value {
         let m = &i.manifest.raw;

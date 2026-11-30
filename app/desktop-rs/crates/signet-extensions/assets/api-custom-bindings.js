@@ -132,16 +132,21 @@
   }
   fns['runtime.getBackgroundPage'] = {
     local: function (values, cx) {
-      // MV3 Chrome has no background page; MV2 would need a window shared between browsers, which CEF cannot give.
+      // MV3 Chrome has no background page. In MV2 the background sees its own window; the other pages cannot get at it
+      // (CEF has no window shared between browsers), so they get null, which is what Chrome answers when there is none.
       if (cx.manifestVersion >= 3) throw new Error('You do not have a background page.')
-      return null
+      return cx.kind === 'worker' ? root : null
     }
   }
-  fns['runtime.requestUpdateCheck'] = { local: function () { throw new Error('Autoupdate is not enabled.') } }
+  // The version of the browser engine, as sent to the Web Store.
+  fns['runtime.getVersion'] = { sync: function (v, cx) { return String(cx.config.browserVersion || '') } }
   fns['runtime.restart'] = { sync: function () { throw new Error('Function available only for ChromeOS kiosk mode.') } }
   fns['runtime.restartAfterDelay'] = fns['runtime.restart']
   fns['runtime.getManifest'] = { sync: function (v, cx) { return cx.clone(cx.manifest) } }
   fns['runtime.getURL'] = { sync: function (v, cx) { return 'chrome-extension://' + cx.id + '/' + String(v[0] || '').replace(/^\/+/, '') } }
+
+  // identity.getRedirectURL(path): where a web auth flow ends. Runs in the page, the host does the same sum.
+  fns['identity.getRedirectURL'] = { sync: function (v, cx) { return 'https://' + cx.id + '.chromiumapp.org/' + String(v[0] || '').replace(/^\/+/, '') } }
 
   registry.namespaces.runtime = {
     install: function (ns, cx) {
@@ -187,6 +192,7 @@
     } }
     registry.hostEvents['runtime.onMessage'] = messageHandler('runtime.onMessage')
     registry.hostEvents['runtime.onMessageExternal'] = messageHandler('runtime.onMessageExternal')
+    registry.hostEvents['runtime.onUserScriptMessage'] = messageHandler('runtime.onUserScriptMessage')
     // runtime.onConnect and onConnectExternal: the port is accepted by the first context that has a listener.
     function connectHandler(eventName) { return function (args) {
       var onConnect = cx.ensureEvent(eventName)
@@ -202,6 +208,7 @@
     } }
     registry.hostEvents['runtime.onConnect'] = connectHandler('runtime.onConnect')
     registry.hostEvents['runtime.onConnectExternal'] = connectHandler('runtime.onConnectExternal')
+    registry.hostEvents['runtime.onUserScriptConnect'] = connectHandler('runtime.onUserScriptConnect')
     registry.hostEventMatchers.push({
       re: /^port\.(onMessage|onDisconnect|accepted):(\d+)$/,
       fn: function (m, args, cxx) {
@@ -243,11 +250,27 @@
   })
 
   // ---- extension (extension_custom_bindings.js, MV2) ----
+  // Views: a page can only see its own window (CEF gives no access to the windows of other documents), so getViews
+  // lists the calling window when it matches the filter, and getBackgroundPage answers for the background itself.
+  function ownViewType(cx) {
+    if (cx.kind === 'worker') return 'BACKGROUND'
+    var popup = cx.config.popupPath
+    return popup && root.location && root.location.pathname.replace(/^\//, '') === popup ? 'POPUP' : 'TAB'
+  }
   fns['extension.getURL'] = fns['runtime.getURL']
-  fns['extension.getBackgroundPage'] = { sync: function () { return null } }
-  fns['extension.getViews'] = { sync: function () { return [] } }
-  fns['extension.isAllowedIncognitoAccess'] = { local: function () { return false } }
-  fns['extension.isAllowedFileSchemeAccess'] = { local: function () { return true } }
+  fns['extension.getBackgroundPage'] = { sync: function (v, cx) { return cx.kind === 'worker' && cx.manifestVersion < 3 ? root : null } }
+  fns['extension.getViews'] = {
+    sync: function (v, cx) {
+      if (cx.kind === 'content') return []
+      var f = v[0] || {}
+      if (f.type && String(f.type).toUpperCase() !== ownViewType(cx)) return []
+      if (typeof f.windowId === 'number' && f.windowId !== -1 && ownViewType(cx) === 'BACKGROUND') return []
+      return [root]
+    }
+  }
+  fns['extension.getExtensionTabs'] = { sync: function (v, cx) { return cx.kind !== 'content' && ownViewType(cx) === 'TAB' ? [root] : [] } }
+  fns['extension.sendRequest'] = { sync: function () { throw new Error('extension.sendRequest is deprecated. Please use runtime.sendMessage instead.') } }
+  fns['extension.setUpdateUrlData'] = { local: function () { return undefined } }
   registry.namespaces.extension = {
     install: function (ns, cx) {
       if (cx.memberAvailable('extension', 'properties', 'lastError')) lastErrorProperty(ns, cx)
