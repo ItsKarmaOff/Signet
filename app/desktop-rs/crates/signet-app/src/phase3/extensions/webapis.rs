@@ -69,7 +69,7 @@ impl WebShared {
 
 pub fn install(shared: &Arc<Shared>) {
     let s = shared.clone();
-    signet_web::set_net_hook(move |ev| net_event(&s, ev));
+    signet_web::set_net_hook(move |ev| super::ops_headers::dnr_net_event(&s, ev, net_event(&s, ev)));
     let s = shared.clone();
     signet_web::set_frame_hook(move |ev| s.web.push(WebItem::Frame(ev.clone())));
 }
@@ -264,7 +264,8 @@ impl Core {
     pub(super) fn ext_web_effect(&mut self, shared: &Arc<Shared>, w: WebEffect) -> Vec<Effect> {
         match w {
             WebEffect::Hooks { stages, navigation } => {
-                signet_web::set_net_stages(stages);
+                shared.web_stages.store(stages, std::sync::atomic::Ordering::Relaxed);
+                shared.apply_stages();
                 signet_web::set_frame_events(navigation);
             }
             WebEffect::Decision { key, decision } => {

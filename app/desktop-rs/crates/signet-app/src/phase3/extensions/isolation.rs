@@ -54,7 +54,7 @@ fn needs_worlds(shared: &Shared) -> bool {
     shared.loaded.read().is_ok_and(|m| {
         m.values().any(|l| {
             l.manifest.content_scripts.iter().any(|c| c.world == World::Isolated)
-                || l.manifest.permissions.iter().chain(l.manifest.optional_permissions.iter()).any(|p| p == "scripting" || p == "userScripts")
+                || l.manifest.permissions.iter().chain(l.manifest.optional_permissions.iter()).any(|p| p == "scripting" || p == "userScripts" || p == "declarativeContent")
         })
     })
 }

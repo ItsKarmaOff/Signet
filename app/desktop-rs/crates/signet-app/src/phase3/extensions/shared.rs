@@ -1,7 +1,7 @@
 //! State shared between the main thread and the CEF helper threads (bundle hook, request filter, scheme handler).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,9 @@ pub struct Shared {
     next_listener: AtomicU64,
     /// True while an extension wants `onBeforeRequest` decisions (the request filter skips the lock otherwise).
     pub dnr_on: AtomicBool,
+    /// Network stages the `webRequest` listeners and the DNR header rules want (see `ops_headers`).
+    pub web_stages: AtomicU32,
+    pub dnr_stages: AtomicU32,
     /// View id of the open popup (0: none).
     pub popup_view: AtomicU64,
     /// Views to the extension's tab number, refreshed by the main thread.
@@ -54,6 +57,8 @@ impl Shared {
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(1),
             dnr_on: AtomicBool::new(false),
+            web_stages: AtomicU32::new(0),
+            dnr_stages: AtomicU32::new(0),
             popup_view: AtomicU64::new(0),
             view_tab: RwLock::new(HashMap::new()),
             web: Default::default(),
