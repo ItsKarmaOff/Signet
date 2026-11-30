@@ -183,6 +183,19 @@ test('onAuthRequired with no decision answers with an empty response', async () 
   assert.deepStrictEqual(bridge.calls.find((c) => c.method === 'webRequest.authResponse').args, ['k2', {}])
 })
 
+test('omnibox.onInputChanged gets a suggest callback bound to the request id the host numbered', async () => {
+  const { chrome, bridge } = bind({ omnibox: { keyword: 'x' } })
+  let seen
+  chrome.omnibox.onInputChanged.addListener((text, suggest) => {
+    seen = text
+    suggest([{ content: 'a', description: 'A' }])
+  })
+  bridge.emit('omnibox.onInputChanged', ['rus', 7])
+  await tick()
+  assert.strictEqual(seen, 'rus')
+  assert.deepStrictEqual(bridge.calls.find((c) => c.method === 'omnibox.sendSuggestions').args, [7, [{ content: 'a', description: 'A' }]])
+})
+
 test('events of namespaces the context may not use do not dispatch', () => {
   const { bridge } = bind({})
   assert.doesNotThrow(() => bridge.emit('tabs.onUpdated', [1, {}, {}]))
