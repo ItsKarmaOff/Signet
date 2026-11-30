@@ -194,6 +194,13 @@ impl Manager {
                     }
                 });
             }
+            Cmd::ResizeMain(w, h) => {
+                cx.update(|app| {
+                    if let Some(handle) = self.main {
+                        let _ = handle.update(app, |_, win, _| win.resize(size(px(w.max(200.0) as f32), px(h.max(150.0) as f32))));
+                    }
+                });
+            }
             Cmd::PageFullscreen(on) => {
                 // The page fills the window: take the system window to fullscreen too (and back).
                 cx.update(|app| {

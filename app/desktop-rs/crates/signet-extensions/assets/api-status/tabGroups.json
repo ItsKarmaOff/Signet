@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Signet day tab groups. grey reads back as blue (no grey hue). Single window.",
   "members": {}
 }

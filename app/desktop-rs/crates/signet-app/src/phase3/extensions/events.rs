@@ -1,6 +1,6 @@
 //! CEF events and ticks: page messages become host calls, navigations and tab changes become extension events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::{json, Value};
 use signet_core::ids::now_ms;
@@ -14,7 +14,7 @@ use super::bridge::{extension_id_of, frame_number, parse_message, tab_number, un
 use super::ctx::Kind;
 use super::shared::{Inbox, Shared};
 use super::tabhost::{snapshot, HostAction};
-use super::{ReplyTo, TabSig};
+use super::ReplyTo;
 use crate::browser::Core;
 use std::sync::Arc;
 
@@ -311,91 +311,6 @@ impl Core {
         for t in late {
             let fx = shared.host().wake_result(t, false);
             self.ext_apply(fx);
-        }
-    }
-
-    /// Finds what changed in the tabs since the last tick and tells the extensions.
-    fn ext_diff_tabs(&mut self, shared: &Arc<Shared>) {
-        let snap = snapshot(self, HashMap::new());
-        let mut now: HashMap<String, TabSig> = HashMap::new();
-        for t in &snap.tabs {
-            if let Some(core_id) = snap.core_ids.get(&t.id) {
-                now.insert(core_id.clone(), TabSig { url: t.url.clone(), title: t.title.clone(), favicon: t.fav_icon_url.clone(), loading: t.loading, audible: t.audible, muted: t.muted, pinned: t.pinned });
-            }
-        }
-        let active = self.active_tab_id();
-        let Some(rt) = self.phase3.extensions.rt.as_mut() else { return };
-        let before = rt.tabs.replace(now.clone());
-        let last_active = std::mem::replace(&mut rt.last_active, active.clone());
-        let active_changed = last_active != active;
-        let Some(before) = before else {
-            for t in &snap.tabs {
-                shared.host().tab_created(t.id, &t.url);
-            }
-            shared.notify();
-            return;
-        };
-        let by_core = |core: &str| snap.tabs.iter().find(|t| snap.core_ids.get(&t.id).is_some_and(|c| c == core)).cloned();
-        let removed: Vec<String> = before.keys().filter(|k| !now.contains_key(*k)).cloned().collect();
-        for core in &removed {
-            let number = tab_number(core);
-            shared.host().tab_gone(number);
-            self.ext_broadcast(None, "tabs.onRemoved", &|_| vec![json!(number), json!({ "windowId": 1, "isWindowClosing": false })]);
-        }
-        let mut seen: HashSet<&String> = HashSet::new();
-        for (core, sig) in &now {
-            seen.insert(core);
-            let Some(tab) = by_core(core) else { continue };
-            match before.get(core) {
-                None => {
-                    shared.host().tab_created(tab.id, &tab.url);
-                    if let Some(source_tab) = tab.opener_tab_id {
-                        let fx = shared.host().nav_event(signet_extensions::host::NavEvent::Target { source_tab, source_frame: 0, url: tab.url.clone(), tab: tab.id });
-                        self.ext_apply(fx);
-                    }
-                    self.ext_broadcast(None, "tabs.onCreated", &|sensitive| vec![tab.to_chrome_tab(sensitive)]);
-                }
-                Some(prev) if prev != sig => {
-                    let mut change = serde_json::Map::new();
-                    if prev.loading != sig.loading {
-                        change.insert("status".into(), json!(if sig.loading { "loading" } else { "complete" }));
-                    }
-                    if prev.audible != sig.audible {
-                        change.insert("audible".into(), json!(sig.audible));
-                    }
-                    if prev.muted != sig.muted {
-                        change.insert("mutedInfo".into(), json!({ "muted": sig.muted }));
-                    }
-                    if prev.pinned != sig.pinned {
-                        change.insert("pinned".into(), json!(sig.pinned));
-                    }
-                    let sensitive_change = |c: &mut serde_json::Map<String, Value>| {
-                        if prev.url != sig.url {
-                            c.insert("url".into(), json!(sig.url));
-                        }
-                        if prev.title != sig.title {
-                            c.insert("title".into(), json!(sig.title));
-                        }
-                        if prev.favicon != sig.favicon {
-                            c.insert("favIconUrl".into(), json!(sig.favicon));
-                        }
-                    };
-                    let mut full = change.clone();
-                    sensitive_change(&mut full);
-                    if full.is_empty() {
-                        continue;
-                    }
-                    let (id, plain) = (tab.id, change);
-                    self.ext_broadcast(None, "tabs.onUpdated", &|sensitive| vec![json!(id), if sensitive { Value::Object(full.clone()) } else { Value::Object(plain.clone()) }, tab.to_chrome_tab(sensitive)]);
-                }
-                Some(_) => {}
-            }
-        }
-        if active_changed {
-            if let Some(n) = snap.active {
-                self.ext_broadcast(None, "tabs.onActivated", &|_| vec![json!({ "tabId": n, "windowId": 1 })]);
-            }
-            shared.notify();
         }
     }
 }

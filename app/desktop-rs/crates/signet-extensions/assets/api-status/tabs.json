@@ -1,82 +1,42 @@
 {
   "status": "partial",
-  "notes": "Many members are registered but fail in the app; see the audit.",
+  "notes": "Every method and event; the members below say what is limited.",
   "members": {
-    "onMoved": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "onHighlighted": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
     "onAttached": {
       "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+      "notes": "Signet has one main window, tabs never change window."
     },
     "onDetached": {
       "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+      "notes": "Signet has one main window, tabs never change window."
     },
     "onReplaced": {
       "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "onZoomChange": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "connect": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "discard": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+      "notes": "No prerendering or instant pages: a tab is never replaced."
     },
     "executeScript": {
       "status": "stub",
-      "notes": ""
-    },
-    "getAllInWindow": {
-      "status": "stub",
-      "notes": ""
-    },
-    "getSelected": {
-      "status": "stub",
-      "notes": ""
-    },
-    "getZoom": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "getZoomSettings": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "group": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "move": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+      "notes": "Manifest V2 only; use scripting.executeScript."
     },
     "sendRequest": {
       "status": "stub",
-      "notes": ""
+      "notes": "Removed from Chrome in favor of runtime.sendMessage."
     },
-    "setZoom": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+    "highlight": {
+      "status": "partial",
+      "notes": "The first tab becomes active; Signet has no multiple selection, so only that tab is highlighted."
     },
     "setZoomSettings": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+      "status": "partial",
+      "notes": "Mode and scope are recorded and enforced for setZoom, but the engine zooms per origin."
     },
-    "ungroup": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
+    "group": {
+      "status": "partial",
+      "notes": "A Signet group holds at least two tabs: a new group of a single tab is refused. Pinned tabs are unpinned."
+    },
+    "move": {
+      "status": "partial",
+      "notes": "Single window. Pinned and favorite tabs keep their own zone."
     }
   }
 }

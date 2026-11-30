@@ -23,7 +23,7 @@ use super::ctx::{Ctx, Kind};
 use super::dialogs;
 use super::files::Loaded;
 use super::shared::{Inbox, Shared};
-use super::tabhost::{snapshot, HostAction};
+use super::tabhost::snapshot;
 use crate::browser::Core;
 
 fn tr(key: &str) -> String {
@@ -292,6 +292,7 @@ impl Core {
         }
     }
 
+    #[allow(dead_code)]
     /// Sends an event to every running context of every extension that holds `permission` (or to all with `None`).
     pub(super) fn ext_broadcast(&mut self, permission: Option<&str>, name: &str, make_args: &dyn Fn(bool) -> Vec<Value>) {
         let Some(shared) = self.ext_shared() else { return };
@@ -540,88 +541,6 @@ impl Core {
     }
 
     // ------------------------------------------------------------------ browser operations
-
-    /// The tab a call targets: the given id, or the active tab.
-    fn ext_resolve_tab(snap: &super::tabhost::SnapHost, id: Option<i64>) -> Result<String, String> {
-        match id {
-            Some(n) => snap.core_ids.get(&n).cloned().ok_or_else(|| format!("No tab with id: {n}.")),
-            None => snap.active.and_then(|n| snap.core_ids.get(&n).cloned()).ok_or_else(|| "No tab found.".to_string()),
-        }
-    }
-
-    /// `chrome.tabs` operations the engine answers at once.
-    fn ext_browser_op(&mut self, shared: &Arc<Shared>, _ext: &str, op: BrowserOp) -> Result<Value, String> {
-        let dirs = shared.loaded.read().map(|m| m.iter().map(|(k, v)| (k.clone(), v.dir.clone())).collect()).unwrap_or_default();
-        let snap = snapshot(self, dirs);
-        let tab_json = |core_id: &str, snap: &super::tabhost::SnapHost| snap.tabs.iter().find(|t| snap.core_ids.get(&t.id).is_some_and(|c| c == core_id)).map(|t| t.to_chrome_tab(true)).unwrap_or(Value::Null);
-        match op {
-            BrowserOp::CreateTab { url, active, pinned } => {
-                let id = self.open_tab(url.as_deref().unwrap_or("about:blank"), OpenOptions { activate: active, after_tab_id: None, opener_id: None });
-                if pinned {
-                    self.pin_toggle(&id);
-                }
-                let after = snapshot(self, std::collections::HashMap::new());
-                Ok(tab_json(&id, &after))
-            }
-            BrowserOp::UpdateTab { tab_id, url, muted, pinned, active } => {
-                let id = Self::ext_resolve_tab(&snap, tab_id)?;
-                if let Some(url) = url {
-                    self.load_url(&id, &url, false);
-                }
-                if let Some(muted) = muted
-                    && self.state().tabs.get(&id).is_some_and(|t| t.muted != muted)
-                {
-                    self.toggle_mute(&id);
-                }
-                if let Some(pinned) = pinned
-                    && snap.tabs.iter().any(|t| snap.core_ids.get(&t.id) == Some(&id) && t.pinned != pinned)
-                {
-                    self.pin_toggle(&id);
-                }
-                if active == Some(true) {
-                    self.activate_tab(&id);
-                }
-                let after = snapshot(self, std::collections::HashMap::new());
-                Ok(tab_json(&id, &after))
-            }
-            BrowserOp::RemoveTabs { ids } => {
-                for n in ids {
-                    if let Some(id) = snap.core_ids.get(&n).cloned() {
-                        self.close_tab(&id);
-                    }
-                }
-                Ok(Value::Null)
-            }
-            BrowserOp::ReloadTab { tab_id, bypass_cache } => {
-                let id = Self::ext_resolve_tab(&snap, tab_id)?;
-                self.reload_tab(Some(&id), bypass_cache);
-                Ok(Value::Null)
-            }
-            BrowserOp::DuplicateTab { tab_id } => {
-                let id = Self::ext_resolve_tab(&snap, tab_id)?;
-                self.duplicate_tab(&id);
-                Ok(Value::Null)
-            }
-            BrowserOp::GoBack { tab_id } => {
-                let id = Self::ext_resolve_tab(&snap, tab_id)?;
-                self.go_back(Some(&id));
-                Ok(Value::Null)
-            }
-            BrowserOp::GoForward { tab_id } => {
-                let id = Self::ext_resolve_tab(&snap, tab_id)?;
-                self.go_forward(Some(&id));
-                Ok(Value::Null)
-            }
-            // Asynchronous operations and data calls have their own paths (see `Effect::Browser`).
-            BrowserOp::CaptureVisibleTab { .. } | BrowserOp::DetectLanguage { .. } | BrowserOp::Data { .. } => Err("Unexpected browser operation.".into()),
-        }
-        .inspect(|_| {
-            for a in snap.take_actions() {
-                let HostAction::Activate(id) = a;
-                self.activate_tab(&id);
-            }
-        })
-    }
 
     /// The loaded view of a tab number, or an error to answer with.
     fn ext_view_of(&mut self, shared: &Arc<Shared>, tab_id: i64) -> Option<WebView> {

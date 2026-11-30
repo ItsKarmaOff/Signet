@@ -201,6 +201,39 @@
     })
   })
 
+  // ---- tabs.connect: a port to the content scripts of a tab (same port plumbing as runtime.connect) ----
+  fns['tabs.connect'] = {
+    raw: function (cx, spec) {
+      return function () {
+        var a = Array.prototype.slice.call(arguments)
+        var tabId = a.length > 0 ? a[0] : null
+        var info = a.length > 1 ? a[1] : null
+        try {
+          if (a.length < 1 || a.length > 2) throw { message: MSG.noMatch }
+          registry.matchArguments(cx.types, spec.parameters, null, false, [tabId, info])
+        } catch (e) {
+          throw new TypeError(MSG.invocation('tabs.connect', registry.signatureString(cx.types, spec.parameters, null), e.message))
+        }
+        var entry = newPort(cx, (info && info.name) || '', undefined)
+        cx.bridge.call('tabs.connect', [tabId, info || {}]).then(function (r) {
+          if (!r.ok) {
+            entry.state.closed = true
+            cx.withLastError(r.error, function () { cx.dispatch(entry.onDisconnect, [entry.port]) }, 'tabs.connect')
+            return
+          }
+          entry.state.id = r.value
+          ports[r.value] = entry
+          entry.state.queue.splice(0).forEach(function (m) { cx.bridge.call('runtime.__portPost', [r.value, m]) })
+          if (entry.state.closed) {
+            delete ports[r.value]
+            cx.bridge.call('runtime.__portClose', [r.value])
+          }
+        })
+        return entry.port
+      }
+    }
+  }
+
   // ---- webRequest, webNavigation, downloads: events with filters, blocking answers and filename suggestions ----
   // extension-apis-net.js owns the host protocol of these three (`<ns>.__addListener`, blocking keys, `__suggest`); the binder
   // only hands it the namespace being built and the permissions it needs.

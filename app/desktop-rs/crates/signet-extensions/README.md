@@ -451,3 +451,26 @@ COOP when declared. `use_dynamic_url` resources are also served under a session 
   emulation evaluates files); other extension pages never do.
 - **Fallback.** If CDP cannot be set up (an error answer), content scripts of that tab do not run: there is no silent
   fallback to the page's world. The page's own world never gets `chrome`.
+
+## 11. tabs, windows, tabGroups
+
+`api/tabs.rs`, `windows.rs` and `tab_groups.rs` answer from the `TabHost` snapshot (`tab`, `active_tab`, `all_tab_ids`, `windows`,
+`groups`) and validate like Chrome (unknown ids, windows, groups, openers, zoom rules, history). What changes the browser leaves as
+`BrowserOp::Tab(TabOp)`, `Window(WindowOp)` or `Group(GroupOp)` (`api/tab_ops.rs`); the app answers with raw Chrome objects and the
+host hides `url`, `title`, `favIconUrl` and `pendingUrl` of tabs the caller may not see (`Pending::Scrub`: a `tabs` permission or a
+host permission for the page is needed; `tabs.query` on `url` or `title` only looks at tabs the caller may see).
+
+Events: the app compares snapshots (at each tick and right after an operation, `phase3/extensions/ops_tabs.rs::diff`) and calls
+`ExtensionHost::emit_tab_event(TabEvent)`; `api/tab_events.rs` builds each extension's arguments (scrubbed `onUpdated.changeInfo`,
+`tabGroups` events only for holders of the permission, the deprecated MV2 names next to the current ones) and queues them like any
+event. `tabs.onUpdated` filters (`urls`, `properties`, `tabId`, `windowId`) and `windows` event filters (`windowTypes`) are applied by
+the listener registry. Nothing is raised for a change of space (the list is swapped silently, the new active tab is announced).
+
+Model mapping: one main window (id 1; private windows are in-memory profiles extensions do not run in, so they are never listed and
+`windows.create({ incognito: true })` opens one and answers nothing, like Chrome for an extension not allowed in incognito); a tab
+index is the position in the bar's order (favorites, pinned, day tabs of the active space) and a move never leaves the tab's zone;
+`tabGroups` are Signet's day tab groups (a run of at least two items, name, hue, collapsed): a new group of one tab is refused, `grey`
+reads back as `blue`, a new group takes Signet's default name. `windows.create` opens the URLs as tabs of the main window.
+`tabs.connect` is a page-side binding (`api-custom-bindings.js`) next to `runtime.connect`. Not implemented: `tabs.executeScript` and
+`sendRequest` (Manifest V2, removed upstream), `onAttached`, `onDetached` and `onReplaced` (never fire: one window, no prerender),
+multiple selection (`highlight` activates the first tab only), window position (`left` and `top` are read, not set).

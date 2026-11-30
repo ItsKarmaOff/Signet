@@ -51,9 +51,43 @@ pub struct ListenerRegistry {
 
 /// Does `filter` accept the event arguments? Only the `url` filter is evaluated here; other keys are the page's business.
 pub fn filter_accepts(filter: &Value, args: &[Value]) -> bool {
+    // `windows` events: a window type filter; Signet windows are all `normal`.
+    if let Some(types) = filter.get("windowTypes").and_then(|t| t.as_array()) {
+        if !types.iter().any(|t| t.as_str() == Some("normal")) {
+            return false;
+        }
+    }
+    // `tabs.onUpdated`: `{ urls, properties, tabId, windowId }` against `[tabId, changeInfo, tab]`.
+    if filter.get("urls").is_some() || filter.get("properties").is_some() || filter.get("tabId").is_some() || filter.get("windowId").is_some() {
+        return tab_update_accepts(filter, args);
+    }
     let Some(urls) = filter.get("url").and_then(|u| u.as_array()) else { return true };
     let Some(url) = args.first().and_then(|d| d.get("url")).and_then(|u| u.as_str()) else { return true };
     urls.iter().filter_map(|f| UrlFilter::parse(f).ok()).any(|f| f.matches(url))
+}
+
+/// `tabs.UpdateFilter`: the tab, its window, the properties that changed and its address.
+fn tab_update_accepts(filter: &Value, args: &[Value]) -> bool {
+    let (tab_id, change, tab) = (args.first(), args.get(1), args.get(2));
+    if filter.get("tabId").and_then(|t| t.as_i64()).is_some_and(|t| Some(t) != tab_id.and_then(|v| v.as_i64())) {
+        return false;
+    }
+    if filter.get("windowId").and_then(|w| w.as_i64()).is_some_and(|w| Some(w) != tab.and_then(|t| t.get("windowId")).and_then(|v| v.as_i64())) {
+        return false;
+    }
+    if let Some(props) = filter.get("properties").and_then(|p| p.as_array()) {
+        let changed = |k: &str| change.is_some_and(|c| c.get(k).is_some());
+        if !props.iter().filter_map(|p| p.as_str()).any(changed) {
+            return false;
+        }
+    }
+    if let Some(urls) = filter.get("urls").and_then(|u| u.as_array()) {
+        let Some(url) = tab.and_then(|t| t.get("url")).and_then(|u| u.as_str()) else { return false };
+        if !urls.iter().filter_map(|p| p.as_str()).filter_map(crate::urlmatch::MatchPattern::parse).any(|p| p.matches(url)) {
+            return false;
+        }
+    }
+    true
 }
 
 impl ListenerRegistry {
@@ -233,6 +267,25 @@ mod tests {
         let miss = [json!({ "url": "https://b.test/p" })];
         assert_eq!(r.wants("x", "webNavigation.onCommitted", &hit), Wants { deliver: true, wake: true });
         assert_eq!(r.wants("x", "webNavigation.onCommitted", &miss), Wants { deliver: false, wake: false });
+    }
+
+    #[test]
+    fn tab_update_filters_judge_the_tab_the_window_and_the_changed_properties() {
+        let tab = json!({ "id": 4, "windowId": 1, "url": "https://a.test/x" });
+        let args = [json!(4), json!({ "status": "complete" }), tab];
+        let f = |v: Value| filter_accepts(&v, &args);
+        assert!(f(json!({ "tabId": 4, "windowId": 1, "properties": ["status", "url"], "urls": ["https://a.test/*"] })));
+        assert!(!f(json!({ "tabId": 5 })) && !f(json!({ "windowId": 2 })));
+        assert!(!f(json!({ "properties": ["title"] })));
+        assert!(!f(json!({ "urls": ["https://b.test/*"] })));
+        // An extension that cannot see the address never matches a `urls` filter.
+        assert!(!filter_accepts(&json!({ "urls": ["<all_urls>"] }), &[json!(4), json!({ "audible": true }), json!({ "id": 4 })]));
+    }
+
+    #[test]
+    fn window_type_filters_only_accept_normal_windows() {
+        assert!(filter_accepts(&json!({ "windowTypes": ["normal", "popup"] }), &[json!(1)]));
+        assert!(!filter_accepts(&json!({ "windowTypes": ["popup"] }), &[json!(1)]));
     }
 
     #[test]

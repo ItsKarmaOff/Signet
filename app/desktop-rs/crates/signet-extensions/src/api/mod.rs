@@ -21,6 +21,10 @@ pub mod browser;
 pub mod errors;
 pub mod listeners;
 pub mod schema;
+pub mod tab_diff;
+pub mod tab_events;
+pub mod tab_ops;
+pub mod tab_query;
 
 mod action;
 mod alarms;
@@ -36,6 +40,9 @@ mod runtime;
 mod scripting;
 mod settings;
 mod storage;
+#[cfg(test)]
+mod tab_api_tests;
+mod tab_groups;
 mod tabs;
 mod web;
 mod windows;
@@ -114,6 +121,7 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &action::Action("browserAction"),
         &tabs::Tabs,
         &windows::Windows,
+        &tab_groups::TabGroups,
         &offscreen::Offscreen,
         &storage::Storage,
         &runtime::Runtime,
@@ -292,7 +300,7 @@ mod tests {
         for m in &methods {
             assert!(schema::locate(m).is_some(), "{m} is registered but its namespace is not in the schema");
         }
-        assert!(h.apis.knows("tabs.query") && h.apis.knows("__listen") && !h.apis.knows("tabs.move"));
+        assert!(h.apis.knows("tabs.query") && h.apis.knows("__listen") && !h.apis.knows("tabs.executeScript"));
     }
 
     /// What the page binder answers on its own (custom bindings, `fns['ns.member']`), without asking the host.

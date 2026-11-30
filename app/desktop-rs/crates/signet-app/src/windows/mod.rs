@@ -151,6 +151,8 @@ pub enum Cmd {
     ToggleFullscreen,
     Minimize,
     ZoomWindow,
+    /// `chrome.windows.update` with a width or height: resizes the main window (logical pixels).
+    ResizeMain(f64, f64),
     PageFullscreen(bool),
     OpenWin(Win, Option<String>),
     /// Little Signet or private window `id` (see `phase3/windows.rs`).

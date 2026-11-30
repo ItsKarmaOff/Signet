@@ -1014,6 +1014,14 @@ impl ExtensionHost {
             (Pending::Language, Ok(raw)) => CrxResult::ok(json!(crate::tabs::primary_language(raw.as_str().unwrap_or("")))),
             (Pending::Plain, Ok(Value::Null)) => CrxResult::Ok(None),
             (Pending::Plain, Ok(v)) => CrxResult::ok(v),
+            (Pending::Scrub(_), Ok(Value::Null)) => CrxResult::Ok(None),
+            (Pending::Scrub(ext), Ok(mut v)) => {
+                if let Some(item) = self.registry.get(&ext) {
+                    let access = self.access_of(&ext, &item.manifest.raw.clone());
+                    crate::api::tab_ops::scrub_value(&mut v, &ext, &access);
+                }
+                CrxResult::ok(v)
+            }
         };
         vec![reply(call_id, result)]
     }
@@ -1518,64 +1526,6 @@ fn ok_val(v: Value) -> CrxResult {
     CrxResult::ok(v)
 }
 
-/// Tabs the host can enumerate: the TabHost trait only gives single answers, so `query` asks for a window of ids around
-/// the active tab. The app should override by implementing `all_tabs`, see [`TabHost`].
-fn tabs_all(tabs: &dyn TabHost, active: &Option<crate::tabs::TabInfo>) -> Vec<crate::tabs::TabInfo> {
-    let mut out = Vec::new();
-    for id in tabs.all_tab_ids() {
-        if let Some(t) = tabs.tab(id) {
-            out.push(t);
-        }
-    }
-    let _ = active;
-    out
-}
-
-/// `tabs.query` filter.
-pub fn query_matches(q: &Value, t: &crate::tabs::TabInfo, active: &Option<crate::tabs::TabInfo>) -> bool {
-    let b = |k: &str| q.get(k).and_then(|v| v.as_bool());
-    if b("active").is_some_and(|v| v != t.active) || b("pinned").is_some_and(|v| v != t.pinned) || b("audible").is_some_and(|v| v != t.audible) {
-        return false;
-    }
-    if b("muted").is_some_and(|v| v != t.muted) || b("highlighted").is_some_and(|v| v != (t.highlighted || t.active)) || b("discarded").is_some_and(|v| v != t.discarded) {
-        return false;
-    }
-    if b("currentWindow") == Some(true) || b("lastFocusedWindow") == Some(true) {
-        if let Some(a) = active {
-            if a.window_id != t.window_id {
-                return false;
-            }
-        }
-    }
-    if q.get("windowId").and_then(|w| w.as_i64()).is_some_and(|w| w != t.window_id && w != -2) {
-        return false;
-    }
-    if let Some(s) = q.get("status").and_then(|s| s.as_str()) {
-        if (s == "loading") != t.loading {
-            return false;
-        }
-    }
-    if q.get("index").and_then(|i| i.as_i64()).is_some_and(|i| i != t.index) {
-        return false;
-    }
-    if let Some(title) = q.get("title").and_then(|s| s.as_str()) {
-        if !crate::contentscripts::glob_matches(title, &t.title) {
-            return false;
-        }
-    }
-    if let Some(url) = q.get("url") {
-        let patterns: Vec<&str> = match url {
-            Value::String(s) => vec![s.as_str()],
-            Value::Array(a) => a.iter().filter_map(|s| s.as_str()).collect(),
-            _ => vec![],
-        };
-        if !patterns.is_empty() && !patterns.iter().filter_map(|p| crate::urlmatch::MatchPattern::parse(p)).any(|p| p.matches(&t.url)) {
-            return false;
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1844,21 +1794,11 @@ mod tests {
         assert_eq!(reply_of(&fx, 2).unwrap().to_json()["value"]["url"], "https://a.test/page");
         // Creating a tab is the browser's job.
         let fx = call(&mut h, &id2, 3, ctx(ContextKind::Worker, "w"), "tabs.create", json!([{ "url": "https://x.test/" }]));
-        assert!(fx.iter().any(|e| matches!(e, Effect::Browser { op: BrowserOp::CreateTab { .. }, .. })));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Browser { op: BrowserOp::Tab(crate::api::tab_ops::TabOp::Create { .. }), .. })));
         let fx = h.browser_done(3, Ok(json!({ "id": 9 })));
         assert_eq!(reply_of(&fx, 3), Some(CrxResult::ok(json!({ "id": 9 }))));
     }
 
-    #[test]
-    fn query_filter() {
-        let t = TabInfo { id: 1, window_id: 2, active: true, url: "https://a.test/x".into(), title: "Hello world".into(), ..Default::default() };
-        let q = |v: Value| query_matches(&v, &t, &Some(t.clone()));
-        assert!(q(json!({})) && q(json!({ "active": true })) && !q(json!({ "active": false })));
-        assert!(q(json!({ "url": "https://a.test/*" })) && !q(json!({ "url": ["https://b.test/*"] })));
-        assert!(q(json!({ "title": "Hello*" })) && !q(json!({ "title": "Nope" })));
-        assert!(q(json!({ "currentWindow": true })) && q(json!({ "windowId": 2 })) && !q(json!({ "windowId": 3 })));
-        assert!(q(json!({ "status": "complete" })) && !q(json!({ "status": "loading" })));
-    }
 
     #[test]
     fn the_tick_fires_alarms_and_wakes_workers() {

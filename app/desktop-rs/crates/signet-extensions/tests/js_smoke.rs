@@ -21,7 +21,7 @@ fn the_context_script_builds_a_working_chrome_object() {
     fs::write(ext.path().join("_locales/en/messages.json"), r#"{ "Hello": { "message": "Hello $WHO$ $1", "placeholders": { "who": { "content": "world" } } } }"#).unwrap();
     fs::write(
         ext.path().join("manifest.json"),
-        json!({ "manifest_version": 3, "name": "Smoke", "version": "1.0", "default_locale": "en", "permissions": ["storage", "alarms", "contextMenus", "tabs"], "action": {}, "background": { "service_worker": "sw.js" } }).to_string(),
+        json!({ "manifest_version": 3, "name": "Smoke", "version": "1.0", "default_locale": "en", "permissions": ["storage", "alarms", "contextMenus", "tabs", "gcm"], "action": {}, "background": { "service_worker": "sw.js" } }).to_string(),
     )
     .unwrap();
     // This test covers the old installer (SIGNET_API_BINDER=0); the binder has its own tests.
@@ -65,7 +65,7 @@ const assert = require('assert');
   assert.strictEqual(chrome.runtime.lastError, undefined);
   assert.strictEqual(chrome.i18n.getMessage('hello', 'there'), 'Hello world there');
   // safety net: not implemented members reject, events exist
-  await assert.rejects(chrome.tabs.group({{}}), /chrome\.tabs\.group is not supported in Signet/);
+  await assert.rejects(chrome.gcm.register(['x']), /chrome\.gcm\.register is not supported in Signet/);
   assert.strictEqual(typeof chrome.tabs.onUpdated.addListener, 'function');
   assert.strictEqual(chrome.proxy, undefined, 'no proxy permission, no proxy namespace');
   assert.ok(Object.isFrozen(chrome));

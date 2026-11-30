@@ -52,7 +52,7 @@ fn the_entry_point_builds_chrome_with_the_binder() {
     fs::write(ext.path().join("_locales/en/messages.json"), r#"{ "Hello": { "message": "Hello $WHO$ $1", "placeholders": { "who": { "content": "world" } } } }"#).unwrap();
     fs::write(
         ext.path().join("manifest.json"),
-        json!({ "manifest_version": 3, "name": "Smoke", "version": "1.0", "default_locale": "en", "permissions": ["storage", "alarms", "contextMenus", "tabs"], "action": {}, "background": { "service_worker": "sw.js" } }).to_string(),
+        json!({ "manifest_version": 3, "name": "Smoke", "version": "1.0", "default_locale": "en", "permissions": ["storage", "alarms", "contextMenus", "tabs", "gcm"], "action": {}, "background": { "service_worker": "sw.js" } }).to_string(),
     )
     .unwrap();
     let mut host = ExtensionHost::new(HostConfig::new(data.path()));
@@ -115,7 +115,7 @@ const assert = require('assert');
   assert.ok(posted.includes('__installed'), 'reports its installation');
   assert.ok(posted.includes('runtime.__openContext'));
   // a method the host does not implement fails with the one uniform text
-  await assert.rejects(chrome.tabs.group({{ tabIds: [1] }}), /chrome\.tabs\.group is not supported in Signet\./);
+  await assert.rejects(chrome.gcm.register(['1']), /chrome\.gcm\.register is not supported in Signet\./);
   console.log('JS OK');
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 "#
