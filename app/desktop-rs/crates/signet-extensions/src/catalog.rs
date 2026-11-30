@@ -176,10 +176,10 @@ mod tests {
     #[test]
     fn flags_only_the_namespaces_signet_never_provides() {
         let flagged: Vec<&str> = catalog().iter().filter(|(_, s)| s.unsupported).map(|(n, _)| n.as_str()).collect();
-        for n in ["gcm", "instanceID", "enterprise", "tabCapture", "debugger", "mimeHandler", "readingList", "ttsEngine"] {
+        for n in ["gcm", "instanceID", "enterprise", "tabCapture", "debugger", "mimeHandler", "ttsEngine"] {
             assert!(flagged.contains(&n), "{n}");
         }
-        for n in ["tabs", "storage", "downloads", "sidePanel", "identity", "bookmarks"] {
+        for n in ["tabs", "storage", "downloads", "sidePanel", "identity", "bookmarks", "readingList"] {
             assert!(!flagged.contains(&n), "{n}");
         }
     }

@@ -2207,8 +2207,7 @@
    "onEntryAdded",
    "onEntryRemoved",
    "onEntryUpdated"
-  ],
-  "unsupported": true
+  ]
  },
  "systemLog": {
   "permissions": [

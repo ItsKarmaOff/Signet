@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex};
 mod scripting_ext;
 mod web;
 pub use web::{NavEvent, WebApis, WebEffect};
+mod data_calls;
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
 const WATCHED_PERMISSIONS: [&str; 6] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads"];
@@ -260,6 +261,7 @@ pub struct ExtensionHost {
     store_installs: HashMap<u64, String>,
     last_hooks: Vec<DnrEvent>,
     last_commands_key: String,
+    data: data_calls::DataApis,
 }
 
 impl ExtensionHost {
@@ -351,6 +353,7 @@ impl ExtensionHost {
             store_installs: HashMap::new(),
             last_hooks: vec![],
             last_commands_key: String::new(),
+            data: data_calls::DataApis::new(&data),
             out,
             shared,
             cfg,
@@ -421,6 +424,7 @@ impl ExtensionHost {
         t.register(&["webRequest", "webRequestAuthProvider"], AUTH_LISTENERS_METHOD);
         self.register_scripting_methods();
         self.web_register_methods();
+        self.register_data_methods();
     }
 
     /// Methods an extension may call, with the permissions that unlock them (for the web layer's own filtering).
@@ -1108,6 +1112,7 @@ impl ExtensionHost {
         self.menus.flush();
         self.scripts.flush();
         self.registry.flush();
+        self.data.flush();
     }
 
     /// Writes everything now (app quit).
@@ -1429,6 +1434,11 @@ impl ExtensionHost {
                 _ => ok_val(json!(self.offscreen.has(ext))),
             },
             "scripting" | "userScripts" => return self.scripting_call(call, method, args, manifest, tabs, fx),
+            _ if data_calls::is_data_namespace(ns) => {
+                let (r, f) = self.data_call(call, method, args, manifest);
+                fx.extend(f);
+                return r;
+            }
             "tabs" => return self.tabs_call(call, method, args, manifest, tabs, fx),
             "windows" => finish(self.windows_call(method, args, tabs)),
             "runtime" => return self.runtime_call(call, method, args, manifest, fx),
