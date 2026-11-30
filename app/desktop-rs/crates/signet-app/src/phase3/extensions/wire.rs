@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use signet_extensions::context_kind::PageType;
 use signet_extensions::crx::is_store_url;
 use signet_extensions::dnr_engine::{RequestDetails, RequestOutcome};
 use signet_extensions::host::Frame;
@@ -43,18 +44,27 @@ fn rel_path(url: &str) -> String {
 /// `USER_SCRIPT` worlds are not here: they run in their own worlds (`isolation`).
 pub fn bundle(s: &Shared, f: &FrameInfo) -> Option<String> {
     if let Some(ext) = extension_id_of(&f.url) {
-        {
+        let rel = rel_path(&f.url);
+        let manifest = {
             let loaded = s.loaded.read().ok()?;
             let l = loaded.get(&ext)?;
             // A sandboxed page has an opaque origin and no extension APIs: it gets no page script, so it has no context
             // and nothing it posts is accepted.
-            if signet_extensions::isolation::is_sandbox_page(&l.manifest, &rel_path(&f.url)) {
+            if signet_extensions::isolation::is_sandbox_page(&l.manifest, &rel) {
                 return None;
             }
-        }
+            l.manifest.clone()
+        };
         let kind = if f.is_main_frame && f.url.ends_with(BG_MARKER) { Kind::Worker } else { Kind::Page };
         let ctx = s.ctxs().open(&ext, kind, f.view, &f.frame_id, &f.url);
-        let mut out = s.host_within(HOST_WAIT)?.page_script(&ext, kind.name(), &ctx.id, None, frame_number(&f.frame_id, f.is_main_frame))?;
+        // The binder needs the page type (offscreen pages get `runtime` only, side panels are not tabs).
+        let page_type = if kind == Kind::Worker {
+            PageType::Background
+        } else {
+            let h = s.page_hints(f.view);
+            signet_extensions::isolation::page_type(&manifest, &rel, h.is_popup, h.is_offscreen, h.is_side_panel)
+        };
+        let mut out = s.host_within(HOST_WAIT)?.page_script_typed(&ext, kind.name(), &ctx.id, None, frame_number(&f.frame_id, f.is_main_frame), Some(page_type))?;
         if f.is_main_frame && s.popup_view.load(Ordering::Relaxed) == f.view.0 {
             out.push_str("\n;\n");
             out.push_str(POPUP_SIZE_SCRIPT);

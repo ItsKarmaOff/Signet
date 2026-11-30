@@ -260,7 +260,7 @@
   fns['extension.getBackgroundPage'] = { sync: function () { return null } }
   fns['extension.getViews'] = { sync: function () { return [] } }
   fns['extension.isAllowedIncognitoAccess'] = { local: function () { return false } }
-  fns['extension.isAllowedFileSchemeAccess'] = { local: function () { return true } }
+  // extension.isAllowedFileSchemeAccess is answered by the host (the user's per-extension toggle).
   registry.namespaces.extension = {
     install: function (ns, cx) {
       if (cx.memberAvailable('extension', 'properties', 'lastError')) lastErrorProperty(ns, cx)

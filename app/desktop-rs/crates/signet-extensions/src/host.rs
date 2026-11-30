@@ -1222,6 +1222,12 @@ impl ExtensionHost {
     /// script scope. `kind` is `worker` (the hidden background), `page` or `content`; `context_id` is the id the app gave this
     /// context (it comes back as `Call::context.id`); `tab_id` / `frame_id` describe a content script's frame.
     pub fn page_script(&self, extension_id: &str, kind: &str, context_id: &str, tab_id: Option<i64>, frame_id: i64) -> Option<String> {
+        self.page_script_typed(extension_id, kind, context_id, tab_id, frame_id, None)
+    }
+
+    /// `page_script` that also tells the binder what the page is (`context.type`: offscreen pages get `runtime` only,
+    /// sandboxed pages nothing privileged).
+    pub fn page_script_typed(&self, extension_id: &str, kind: &str, context_id: &str, tab_id: Option<i64>, frame_id: i64, page_type: Option<crate::context_kind::PageType>) -> Option<String> {
         let item = self.registry.get(extension_id).filter(|i| i.enabled)?;
         let mut messages = self.all_messages(extension_id, &item.manifest.raw);
         if messages.is_null() {
@@ -1235,6 +1241,9 @@ impl ExtensionHost {
             "plan": crate::shared::install_plan(),
             "context": { "kind": kind, "id": context_id, "tabId": tab_id, "frameId": frame_id },
         });
+        if let Some(t) = page_type.and_then(|t| serde_json::to_value(t).ok()) {
+            config["context"]["type"] = t;
+        }
         if self.cfg.api_binder {
             // The binder reads the schema; these tell it what the dispatcher's gate will decide, so both agree.
             let eff = self.access_of(extension_id, &item.manifest.raw);

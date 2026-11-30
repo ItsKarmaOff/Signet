@@ -22,17 +22,9 @@ pub struct Msg {
 
 pub fn parse_message(payload: &str) -> Option<Msg> {
     let v: Value = serde_json::from_str(payload).ok()?;
-    let msg = Msg { id: v.get("id")?.as_str()?.to_string(), method: v.get("method")?.as_str()?.to_string(), args: v.get("args").cloned().unwrap_or_else(|| json!([])) };
-    // A call that would navigate a tab to a `javascript:` URL never reaches the host: it becomes a call the host cannot
-    // serve, so the extension gets an error back (the entry points should also use `isolation::screen_call` for Chrome's text).
-    if let Err(why) = signet_extensions::isolation::screen_call(&msg.method, &msg.args) {
-        return Some(Msg { id: msg.id, method: REFUSED_METHOD.into(), args: json!([why]) });
-    }
-    Some(msg)
+    // `javascript:` navigations are refused by the dispatcher (`isolation::screen_call`, Chrome's text), envelopes included.
+    Some(Msg { id: v.get("id")?.as_str()?.to_string(), method: v.get("method")?.as_str()?.to_string(), args: v.get("args").cloned().unwrap_or_else(|| json!([])) })
 }
-
-/// What a refused call is turned into (see [`parse_message`]).
-pub const REFUSED_METHOD: &str = "runtime.__refused";
 
 /// What an isolated world's envelope says (see `signet_extensions::isolation::envelope`).
 #[allow(dead_code)]
@@ -53,6 +45,7 @@ pub fn unwrap_content_ex(msg: &Msg) -> Option<Enveloped> {
 }
 
 /// Same as [`unwrap_content_ex`] without the kind.
+#[cfg(test)]
 pub fn unwrap_content(msg: &Msg) -> Option<(String, String, Msg)> {
     unwrap_content_ex(msg).map(|e| (e.ext, e.ctx_id, e.msg))
 }
@@ -283,11 +276,9 @@ mod tests {
     }
 
     #[test]
-    fn javascript_navigations_never_reach_the_host() {
+    fn javascript_navigations_are_left_to_the_dispatcher_gate() {
         let m = parse_message(r#"{"id":"c1","method":"tabs.update","args":[{"url":"javascript:alert(1)"}]}"#).unwrap();
-        assert_eq!((m.id.as_str(), m.method.as_str()), ("c1", REFUSED_METHOD));
-        assert_eq!(m.args, json!([signet_extensions::isolation::JAVASCRIPT_URL_ERROR]));
-        assert_eq!(parse_message(r#"{"id":"c2","method":"tabs.update","args":[{"url":"https://x.test/"}]}"#).unwrap().method, "tabs.update");
+        assert_eq!((m.id.as_str(), m.method.as_str()), ("c1", "tabs.update"));
     }
 
     #[test]

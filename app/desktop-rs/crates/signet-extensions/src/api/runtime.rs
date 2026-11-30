@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 pub struct Runtime;
 
 const PUBLIC: [&str; 7] = ["getContexts", "sendMessage", "connect", "openOptionsPage", "reload", "setUninstallURL", "getPlatformInfo"];
+/// The only `chrome.extension` member the host answers (the user's "Allow access to file URLs" toggle).
+const FILE_ACCESS: &str = "extension.isAllowedFileSchemeAccess";
 const INTERNAL: [&str; 7] = ["__reply", "__accept", "__decline", "__portPost", "__portClose", "__openContext", "__closeContext"];
 
 impl ApiNamespace for Runtime {
@@ -20,7 +22,7 @@ impl ApiNamespace for Runtime {
     }
 
     fn methods(&self, _: &ExtensionHost) -> Vec<String> {
-        PUBLIC.iter().chain(INTERNAL.iter()).map(|m| format!("runtime.{m}")).collect()
+        PUBLIC.iter().chain(INTERNAL.iter()).map(|m| format!("runtime.{m}")).chain(std::iter::once(FILE_ACCESS.to_string())).collect()
     }
 
     fn internal(&self, method: &str) -> Option<&'static [&'static str]> {
@@ -32,6 +34,7 @@ impl ApiNamespace for Runtime {
         let a = |i: usize| args.get(i).unwrap_or(&Value::Null);
         let ctx_id = cx.ctx.id.as_str();
         match method {
+            FILE_ACCESS => Reply::json(json!(crate::isolation::file_scheme_allowed(ext))),
             "runtime.getContexts" => Reply::json(Value::Array(filter_contexts(contexts_of(host, ext), a(0)))),
             "runtime.__openContext" => {
                 // The kind comes from what the app knows about the frame, never from the payload.
