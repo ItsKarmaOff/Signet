@@ -21,9 +21,12 @@ mod dialogs;
 mod effects;
 mod events;
 mod files;
+mod omnibox;
+mod overrides;
 mod popup;
 mod scripting;
 mod shared;
+mod sidepanel;
 mod tabhost;
 mod ui;
 mod webapis;
@@ -75,6 +78,10 @@ pub(super) struct Runtime {
     pub replies: HashMap<u64, ReplyTo>,
     pub next_call: u64,
     pub popup: Option<popup::Popup>,
+    /// The open side panel.
+    pub side: Option<sidepanel::Panel>,
+    /// The last command bar text of a keyword session (suggestions are sent for it).
+    pub omnibox_query: Option<String>,
     pub relay: ActionRelay,
     /// Fallback anchors for popups: the last place each button was clicked.
     pub anchors: HashMap<String, signet_core::types::Rect>,
@@ -120,6 +127,8 @@ pub(super) fn startup(core: &mut Core) {
         replies: HashMap::new(),
         next_call: 1,
         popup: None,
+        side: None,
+        omnibox_query: None,
         relay: ActionRelay::new(),
         anchors: HashMap::new(),
         tabs: None,
@@ -150,6 +159,8 @@ pub(super) fn tick(core: &mut Core) {
         return;
     }
     core.ext_tick();
+    core.ext_side_panel_tick();
+    core.ext_omnibox_flush();
     core.ext_install_requested();
 }
 
@@ -157,6 +168,9 @@ pub(super) fn tick(core: &mut Core) {
 pub(super) fn quit(core: &mut Core) {
     let Some(rt) = core.phase3.extensions.rt.as_mut() else { return };
     if let Some(p) = rt.popup.take() {
+        p.view.close();
+    }
+    if let Some(p) = rt.side.take() {
         p.view.close();
     }
     for (_, v) in rt.bg.drain() {

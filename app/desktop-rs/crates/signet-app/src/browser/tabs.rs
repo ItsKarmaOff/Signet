@@ -101,6 +101,8 @@ impl Core {
     /// Opens the chosen page: in the active tab (`EditUrl`), a split pane (`Split`) or a new tab.
     pub fn open_url(&mut self, input: &str, mode: PaletteMode, typed: bool) {
         let url = internal::refuse_engine_input(input);
+        // An extension that registered the address's scheme (`protocol_handlers`) opens its page instead.
+        let url = self.ext_protocol_url(&url).unwrap_or(url);
         if self.open_shortcut(&url) {
             return;
         }

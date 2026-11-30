@@ -98,7 +98,7 @@ impl Core {
     fn apply_settings_effects(&mut self, before_lang: Option<signet_core::i18n::UiLanguage>, before_langs: &[String]) {
         let s = self.state().settings.clone();
         self.search.set_search_engine(s.search_engine.as_deref());
-        self.search.set_search_engines(&signet_core::searchengines::EngineConfig::from_settings(&s));
+        self.search.set_search_engines(&self.ext_engine_config(&s));
         self.search.set_language(s.languages.first().map(String::as_str));
         self.search.set_search_locale(s.languages.first().map(String::as_str).unwrap_or("en"));
         self.refresh_key_table();

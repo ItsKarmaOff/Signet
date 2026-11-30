@@ -11,6 +11,12 @@ use crate::theme::{ThemeExt, space};
 use crate::widgets::InlineConfirm;
 use gpui_component::Icon;
 
+/// `tr`, with an English text while the shared catalog has no such key.
+fn tr_or(key: &str, english: &str) -> String {
+    let text = tr(key);
+    if text == key { english.to_string() } else { text }
+}
+
 pub struct ExtensionSettings {
     store: Entity<InfoStore>,
     confirming: Option<String>,
@@ -75,6 +81,10 @@ impl Render for ExtensionSettings {
                         None => Icon::from(IconName::Puzzle).size(gpui::px(20.0)).text_color(t.text_2).into_any_element(),
                     };
                     let mut row = kit::row(cx).child(icon).child(label);
+                    // The manifest's `homepage_url`, opened in the system browser.
+                    if let Some(url) = ext.homepage_url.clone() {
+                        row = row.child(Btn::new(("ext-home", i), tr_or("settings.extensions.homepage", "Website")).icon(IconName::ExternalLink).on_click(move |_, _, cx| cx.open_url(&url)));
+                    }
                     if let Some(u) = &ext.unpacked {
                         let path = u.path.clone();
                         row = row.child(

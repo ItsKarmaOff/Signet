@@ -161,7 +161,14 @@ impl Core {
                 }
             }
             Effect::ApplySetting(a) => self.ext_apply_setting(&a),
-            Effect::SetActionIcon(_) | Effect::ActionChanged { .. } => shared.notify(),
+            Effect::SetActionIcon(_) => shared.notify(),
+            Effect::ActionChanged { .. } => {
+                shared.notify();
+                // `sidePanel.open` / `close` / `setOptions` change what the sidebar area shows.
+                if self.ext_side_panel_sync() {
+                    self.layout_update();
+                }
+            }
             Effect::ActionStates(v) => {
                 if let Ok(states) = serde_json::from_value(v) {
                     if let Some(rt) = self.phase3.extensions.rt.as_mut() {
@@ -207,6 +214,7 @@ impl Core {
             Effect::OpenOptions { extension_id } => self.ext_open_options(&shared, &extension_id),
             Effect::RunAction { extension_id, popup_url } => self.ext_run_action(&extension_id, popup_url),
             Effect::ExtensionsChanged => {
+                self.ext_refresh_engines();
                 self.ext_rebuild_command_keys(&shared);
                 shared.notify();
                 self.dirty.needs_full = true;

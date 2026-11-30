@@ -60,6 +60,7 @@ impl Core {
             Some(OverlayPayload::Popover { .. }) | Some(OverlayPayload::Palette { palette_mode: PaletteMode::EditUrl, anchor: Some(_), .. })
         );
         self.ov.leaving = false;
+        self.ext_omnibox_cancel();
         self.drop_peek();
         self.dragging = false;
         self.emit(UiEvent::OverlayHide { instant });

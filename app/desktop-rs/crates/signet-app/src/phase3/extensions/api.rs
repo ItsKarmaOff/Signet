@@ -32,6 +32,12 @@ fn tr(key: &str) -> String {
     signet_core::i18n::t(key)
 }
 
+/// `tr`, with an English text for keys the shared catalog does not have yet.
+fn tr_or(key: &str, english: &str) -> String {
+    let t = tr(key);
+    if t == key { english.to_string() } else { t }
+}
+
 fn item(label: impl Into<String>, id: impl Into<String>, checked: bool) -> Entry {
     Entry::Item { label: label.into(), id: id.into(), enabled: true, checked }
 }
@@ -120,6 +126,10 @@ impl Core {
         if options {
             entries.push(item(tr("menu.extension.options"), "options", false));
         }
+        if shared.host().side_panel_extensions().iter().any(|(e, _)| e == id) {
+            let open = shared.host().side_panel_open_extension().as_deref() == Some(id);
+            entries.push(item(tr_or("menu.extension.sidePanel", "Side panel"), "panel", open));
+        }
         entries.extend(nodes_to_entries(&nodes, "node:"));
         entries.push(item(if pinned { tr("menu.extension.hide") } else { tr("menu.extension.pin") }, "pin", false));
         entries.push(Entry::Sep);
@@ -140,6 +150,7 @@ impl Core {
                     let fx = shared.host().set_pinned(&ext, on);
                     core.ext_apply(fx);
                 }
+                "panel" => core.ext_side_panel_toggle(&ext),
                 "manage" => core.open_settings_window(Some("extensions")),
                 "remove" => core.remove_extension(&ext),
                 node if node.starts_with("node:") => core.ext_menu_node(&ext, &node["node:".len()..], &MenuTarget::default(), None),
@@ -165,6 +176,12 @@ impl Core {
             for (name, id, _) in &rows {
                 entries.push(item(name.clone(), format!("open:{id}"), false));
             }
+            let panels = shared.host().side_panel_extensions();
+            if !panels.is_empty() {
+                entries.push(Entry::Sep);
+                let open = shared.host().side_panel_open_extension();
+                entries.push(Entry::Sub { label: tr_or("menu.extension.sidePanel", "Side panel"), items: panels.iter().map(|(id, name)| item(name.clone(), format!("panel:{id}"), open.as_deref() == Some(id.as_str()))).collect() });
+            }
             entries.push(Entry::Sep);
             entries.push(Entry::Sub { label: tr("menu.extension.pinned"), items: rows.iter().map(|(name, id, pinned)| item(name.clone(), format!("pin:{id}"), *pinned)).collect() });
         }
@@ -176,6 +193,8 @@ impl Core {
             if let Some(id) = picked.strip_prefix("open:") {
                 let anchor = core.phase3.extensions.rt.as_ref().and_then(|r| r.anchors.get(id).copied()).unwrap_or_else(|| Rect::new(core.win.as_ref().map(|w| w.size.0 - 120.0).unwrap_or(600.0), 40.0, 28.0, 28.0));
                 core.ext_activate(id, anchor);
+            } else if let Some(id) = picked.strip_prefix("panel:") {
+                core.ext_side_panel_toggle(id);
             } else if let Some(id) = picked.strip_prefix("pin:") {
                 let on = !shared.host().pinned().iter().any(|p| p == id);
                 let fx = shared.host().set_pinned(id, on);
