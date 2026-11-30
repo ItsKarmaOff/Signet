@@ -61,6 +61,8 @@ pub struct DnrRequest {
     pub method: String,
     /// Tab id or -1.
     pub tab_id: i64,
+    /// The response headers, once known: rules with `responseHeaders` conditions match only when they are.
+    pub response_headers: Option<Vec<(String, Vec<String>)>>,
     lower: OnceLock<String>,
     third_party: Cell<Option<bool>>,
 }
@@ -100,6 +102,7 @@ pub fn make_request(input: RequestInput) -> Option<DnrRequest> {
         resource_type: input.resource_type.unwrap_or("other").to_string(),
         method: input.method.unwrap_or("get").to_lowercase(),
         tab_id: input.tab_id.unwrap_or(-1),
+        response_headers: None,
         lower: OnceLock::new(),
         third_party: Cell::new(None),
     })
@@ -269,6 +272,8 @@ pub struct CompiledRule {
     domain_type: Option<String>,
     tab_ids: Option<Vec<i64>>,
     excluded_tab_ids: Option<Vec<i64>>,
+    /// `responseHeaders` / `excludedResponseHeaders`: judged when the response arrives.
+    response: Option<crate::dnr_headers::ResponseCond>,
     url_filter: Option<String>,
     pub regex_filter: Option<String>,
     case_sensitive: bool,
@@ -328,6 +333,7 @@ pub fn compile_rule(ext: &str, ruleset_id: &str, rule: &Rule) -> Option<Compiled
         domain_type: c.get("domainType").and_then(|d| d.as_str()).map(String::from),
         tab_ids: if session_only { numbers(c.get("tabIds")) } else { None },
         excluded_tab_ids: if session_only { numbers(c.get("excludedTabIds")) } else { None },
+        response: crate::dnr_headers::ResponseCond::parse(&c),
         url_filter,
         regex_filter,
         case_sensitive,
@@ -337,6 +343,11 @@ pub fn compile_rule(ext: &str, ruleset_id: &str, rule: &Rule) -> Option<Compiled
 }
 
 impl CompiledRule {
+    /// Does the rule wait for the response headers?
+    pub fn needs_response(&self) -> bool {
+        self.response.is_some()
+    }
+
     /// The compiled regex; None when invalid (the rule never matches).
     pub fn regex(&self) -> Option<&Regex> {
         self.regex
@@ -390,6 +401,12 @@ pub fn rule_matches(r: &CompiledRule, q: &DnrRequest) -> bool {
     }
     if r.excluded_tab_ids.as_ref().is_some_and(|t| t.contains(&q.tab_id)) {
         return false;
+    }
+    if let Some(cond) = &r.response {
+        match &q.response_headers {
+            Some(h) if cond.matches(h) => {}
+            _ => return false,
+        }
     }
     if let Some(f) = &r.url_filter {
         let test = r.url_test.get_or_init(|| url_filter_test(f, r.case_sensitive));
@@ -850,6 +867,19 @@ mod tests {
     fn req_x(url: &str, ty: Option<&str>, initiator: Option<&str>, method: Option<&str>, tab: Option<i64>) -> DnrRequest {
         make_request(RequestInput { url, resource_type: Some(ty.unwrap_or("script")), method, initiator, tab_id: tab }).unwrap()
     }
+    #[test]
+    fn response_header_rules_wait_for_the_response() {
+        let r = rule(9, json!({ "urlFilter": "a.com", "responseHeaders": [{ "header": "x-frame-options" }] }));
+        let mut q = req("https://a.com/x");
+        assert!(!rule_matches(&r, &q), "never judged at the start of the request");
+        q.response_headers = Some(vec![("X-Frame-Options".into(), vec!["DENY".into()])]);
+        assert!(rule_matches(&r, &q) && r.needs_response());
+        q.response_headers = Some(vec![]);
+        assert!(!rule_matches(&r, &q));
+        let plain = rule(10, json!({ "urlFilter": "a.com" }));
+        assert!(!plain.needs_response() && rule_matches(&plain, &req("https://a.com/")));
+    }
+
     fn t(filter: &str, url: &str, cs: bool) -> bool {
         url_filter_test(filter, cs)(url, &url.to_lowercase())
     }

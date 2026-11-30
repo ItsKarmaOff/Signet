@@ -6,9 +6,9 @@ use serde_json::Value;
 
 pub struct DeclarativeNetRequest;
 
-const METHODS: [&str; 11] = [
+const METHODS: [&str; 13] = [
     "updateDynamicRules", "getDynamicRules", "updateSessionRules", "getSessionRules", "isRegexSupported", "getEnabledRulesets", "updateEnabledRulesets",
-    "getAvailableStaticRuleCount", "getMatchedRules", "testMatchOutcome", "setExtensionActionOptions",
+    "getAvailableStaticRuleCount", "getMatchedRules", "testMatchOutcome", "setExtensionActionOptions", "updateStaticRules", "getDisabledRuleIds",
 ];
 
 impl ApiNamespace for DeclarativeNetRequest {

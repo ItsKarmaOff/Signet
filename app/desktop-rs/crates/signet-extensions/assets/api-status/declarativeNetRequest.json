@@ -1,14 +1,5 @@
 {
-  "status": "partial",
-  "notes": "modifyHeaders and allowAllRequests are only partly wired.",
-  "members": {
-    "getDisabledRuleIds": {
-      "status": "stub",
-      "notes": ""
-    },
-    "updateStaticRules": {
-      "status": "stub",
-      "notes": ""
-    }
-  }
+  "status": "implemented",
+  "notes": "modifyHeaders changes request headers (before they are sent). A response cannot be rewritten in CEF, so response header operations are decided but not applied; rules with responseHeaders conditions can redirect only (a block at that stage is not possible).",
+  "members": {}
 }

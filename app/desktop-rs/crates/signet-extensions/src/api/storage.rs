@@ -22,6 +22,8 @@ impl ApiNamespace for Storage {
     }
 
     fn call(&self, host: &mut ExtensionHost, cx: &CallCx<'_>, method: &str, args: &[Value], _: &mut Vec<Effect>) -> Reply {
-        Reply::value(host.storage.call(cx.ext, method, args))
+        // Content scripts are untrusted: `session` is closed to them unless the extension opens it (`setAccessLevel`).
+        let trusted = !matches!(cx.ctx.kind, crate::context_kind::ContextKind::ContentScript | crate::context_kind::ContextKind::UserScript | crate::context_kind::ContextKind::WebPage);
+        Reply::value(host.storage.call_from(cx.ext, trusted, method, args))
     }
 }

@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub mod browser;
+pub mod declarative_content;
 pub mod errors;
 pub mod listeners;
 pub mod os;
@@ -143,6 +144,7 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &tab_groups::TabGroups,
         &offscreen::Offscreen,
         &storage::Storage,
+        &declarative_content::DeclarativeContentApi,
         &runtime::Runtime,
         &i18n::I18n,
         &identity::Identity,

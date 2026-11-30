@@ -97,6 +97,8 @@ pub struct DnrStore {
     session: HashMap<String, RuleMap>,
     store: JsonStore,
     enabled: HashMap<String, (String, Vec<String>)>,
+    /// Static rules the extension turned off (`updateStaticRules`): extension to (version, ruleset to rule ids).
+    disabled: HashMap<String, (String, std::collections::BTreeMap<String, BTreeSet<i64>>)>,
     /// Extensions that asked for `displayActionCountAsBadgeText`.
     action_count: BTreeSet<String>,
     changed: bool,
@@ -111,6 +113,7 @@ impl DnrStore {
             session: HashMap::new(),
             store,
             enabled: HashMap::new(),
+            disabled: HashMap::new(),
             action_count: BTreeSet::new(),
             changed: false,
             log: vec![],
@@ -121,6 +124,13 @@ impl DnrStore {
                     if let (Some(v), Some(ids)) = (e.get("version").and_then(|v| v.as_str()), e.get("ids").and_then(|i| i.as_array())) {
                         s.enabled.insert(id.clone(), (v.to_string(), ids.iter().map(value_string).collect()));
                     }
+                }
+            }
+            if let Some(map) = data.get("disabled").and_then(|e| e.as_object()) {
+                for (id, e) in map {
+                    let (Some(v), Some(sets)) = (e.get("version").and_then(|v| v.as_str()), e.get("sets").and_then(|s| s.as_object())) else { continue };
+                    let sets = sets.iter().map(|(set, ids)| (set.clone(), ids.as_array().map(|a| a.iter().filter_map(|n| n.as_i64()).collect()).unwrap_or_default())).collect();
+                    s.disabled.insert(id.clone(), (v.to_string(), sets));
                 }
             }
             if let Some(map) = data.get("actionCount").and_then(|e| e.as_object()) {
@@ -166,6 +176,7 @@ impl DnrStore {
             "version": 1,
             "dynamic": self.dynamic.iter().map(|(id, m)| (id.clone(), Value::Array(m.iter().map(|(_, r)| r.clone()).collect()))).collect::<serde_json::Map<_, _>>(),
             "enabled": self.enabled.iter().map(|(id, (v, ids))| (id.clone(), json!({ "version": v, "ids": ids }))).collect::<serde_json::Map<_, _>>(),
+            "disabled": self.disabled.iter().map(|(id, (v, sets))| (id.clone(), json!({ "version": v, "sets": sets.iter().map(|(s, ids)| (s.clone(), json!(ids))).collect::<serde_json::Map<_, _>>() }))).collect::<serde_json::Map<_, _>>(),
             "actionCount": self.action_count.iter().map(|id| (id.clone(), json!(true))).collect::<serde_json::Map<_, _>>(),
         })
     }
@@ -238,6 +249,33 @@ impl DnrStore {
         self.changed = true;
     }
 
+    /// Static rule ids turned off in a ruleset, for the version they were chosen on.
+    pub fn disabled_rules(&self, id: &str, version: &str, ruleset: &str) -> BTreeSet<i64> {
+        self.disabled.get(id).filter(|(v, _)| v == version).and_then(|(_, sets)| sets.get(ruleset)).cloned().unwrap_or_default()
+    }
+
+    /// Turns static rules off and on again. `limit` is Chrome's cap on the rules turned off across all rulesets.
+    pub fn update_disabled_rules(&mut self, id: &str, version: &str, ruleset: &str, disable: &[i64], enable: &[i64], limit: usize) -> ApiResult<()> {
+        let mut sets = self.disabled.get(id).filter(|(v, _)| v == version).map(|(_, s)| s.clone()).unwrap_or_default();
+        let set = sets.entry(ruleset.to_string()).or_default();
+        set.extend(disable.iter().copied());
+        for n in enable {
+            set.remove(n);
+        }
+        if sets.values().map(|s| s.len()).sum::<usize>() > limit {
+            return Err(ApiError::new("The number of disabled static rules exceeds the limit."));
+        }
+        sets.retain(|_, s| !s.is_empty());
+        if sets.is_empty() {
+            self.disabled.remove(id);
+        } else {
+            self.disabled.insert(id.to_string(), (version.to_string(), sets));
+        }
+        self.store.request();
+        self.changed = true;
+        Ok(())
+    }
+
     /// `displayActionCountAsBadgeText` of the extension (persisted, as in Chrome).
     pub fn display_action_count(&self, id: &str) -> bool {
         self.action_count.contains(id)
@@ -271,6 +309,7 @@ impl DnrStore {
     pub fn known_ids(&self) -> Vec<String> {
         let mut set: BTreeSet<String> = self.dynamic.keys().cloned().collect();
         set.extend(self.enabled.keys().cloned());
+        set.extend(self.disabled.keys().cloned());
         set.extend(self.action_count.iter().cloned());
         set.into_iter().collect()
     }
@@ -279,7 +318,7 @@ impl DnrStore {
     pub fn remove(&mut self, id: &str) {
         self.session.remove(id);
         let had = self.dynamic.remove(id).is_some();
-        let enabled = self.enabled.remove(id).is_some();
+        let enabled = self.enabled.remove(id).is_some() | self.disabled.remove(id).is_some();
         let counted = self.action_count.remove(id);
         if enabled || counted || had {
             self.store.request();

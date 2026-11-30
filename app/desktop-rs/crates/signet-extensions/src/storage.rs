@@ -62,11 +62,16 @@ pub struct ExtensionStorage {
     dirty: Vec<(String, Area)>,
     /// Extensions with `unlimitedStorage`: the local quota does not apply.
     unlimited: Vec<String>,
+    /// Areas whose access level an extension changed: true = content scripts may use them (`setAccessLevel`).
+    access: HashMap<(String, Area), bool>,
 }
+
+/// Chrome's message for a context that may not use a storage area.
+pub const ACCESS_DENIED: &str = "Access to storage is not allowed from this context.";
 
 impl ExtensionStorage {
     pub fn new(dir: impl Into<PathBuf>, emitter: Arc<dyn Emitter>) -> Self {
-        ExtensionStorage { dir: dir.into(), emitter, data: HashMap::new(), dirty: vec![], unlimited: vec![] }
+        ExtensionStorage { dir: dir.into(), emitter, data: HashMap::new(), dirty: vec![], unlimited: vec![], access: HashMap::new() }
     }
 
     pub fn set_unlimited(&mut self, ext: &str, on: bool) {
@@ -74,6 +79,43 @@ impl ExtensionStorage {
         if on {
             self.unlimited.push(ext.to_string());
         }
+    }
+
+    /// May content scripts use the area? `session` is closed to them unless the extension opened it, the others are open.
+    pub fn allows_untrusted(&self, ext: &str, area: Area) -> bool {
+        self.access.get(&(ext.to_string(), area)).copied().unwrap_or(area != Area::Session)
+    }
+
+    /// The event of `name` (`storage.onChanged`, `storage.session.onChanged`...) must not reach content scripts.
+    pub fn event_hidden_from_content(&self, ext: &str, name: &str, args: &[Value]) -> bool {
+        let area = match name {
+            "storage.onChanged" => args.get(1).and_then(|a| a.as_str()).and_then(Area::parse),
+            other => other.strip_prefix("storage.").and_then(|r| r.strip_suffix(".onChanged")).and_then(Area::parse),
+        };
+        area.is_some_and(|a| !self.allows_untrusted(ext, a))
+    }
+
+    /// The managed values changed (policy read at load): replace them and raise `onChanged` for what differs.
+    pub fn set_managed(&mut self, ext: &str, values: Map<String, Value>) {
+        let current = self.area(ext, Area::Managed).clone();
+        let mut changes = Map::new();
+        for (k, v) in &values {
+            if current.get(k) != Some(v) {
+                let mut c = Map::new();
+                if let Some(old) = current.get(k) {
+                    c.insert("oldValue".into(), old.clone());
+                }
+                c.insert("newValue".into(), v.clone());
+                changes.insert(k.clone(), Value::Object(c));
+            }
+        }
+        for (k, old) in &current {
+            if !values.contains_key(k) {
+                changes.insert(k.clone(), json!({ "oldValue": old }));
+            }
+        }
+        *self.area(ext, Area::Managed) = values;
+        self.notify(ext, Area::Managed, changes);
     }
 
     fn file(&self, ext: &str, area: Area) -> PathBuf {
@@ -230,6 +272,7 @@ impl ExtensionStorage {
     /// The extension is uninstalled: its data goes, on disk too. An unload keeps it.
     pub fn forget(&mut self, ext: &str) {
         self.data.retain(|(e, _), _| e != ext);
+        self.access.retain(|(e, _), _| e != ext);
         self.dirty.retain(|(e, _)| e != ext);
         let _ = fs::remove_dir_all(self.dir.join(ext));
     }
@@ -244,14 +287,22 @@ impl ExtensionStorage {
         fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| crate::id::is_valid_id(n)).collect()
     }
 
-    /// Router dispatch of `storage.<area>.<op>`.
+    /// Router dispatch of `storage.<area>.<op>` from a trusted context (extension pages, the worker).
     pub fn call(&mut self, ext: &str, method: &str, args: &[Value]) -> ApiResult<Value> {
+        self.call_from(ext, true, method, args)
+    }
+
+    /// Same, for a caller that is `trusted` (not a content script) or not.
+    pub fn call_from(&mut self, ext: &str, trusted: bool, method: &str, args: &[Value]) -> ApiResult<Value> {
         let mut parts = method.split('.');
         let (Some("storage"), Some(area), Some(op), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Err(ApiError::new(format!("Unknown Extension API - {method}")));
         };
         let area = Area::parse(area).ok_or_else(|| ApiError::new(format!("Unknown Extension API - {method}")))?;
         let a = args.first().cloned().unwrap_or(Value::Null);
+        if !trusted && (op == "setAccessLevel" || !self.allows_untrusted(ext, area)) {
+            return Err(ApiError::new(ACCESS_DENIED));
+        }
         match op {
             "get" => Ok(self.get(ext, area, &a)),
             "getKeys" => Ok(self.keys(ext, area)),
@@ -259,7 +310,16 @@ impl ExtensionStorage {
             "set" => self.set(ext, area, &a).map(|_| Value::Null),
             "remove" => self.remove(ext, area, &a).map(|_| Value::Null),
             "clear" => self.clear(ext, area).map(|_| Value::Null),
-            "setAccessLevel" => Ok(Value::Null),
+            "setAccessLevel" => {
+                let level = a.get("accessLevel").and_then(|l| l.as_str());
+                let open = match level {
+                    Some("TRUSTED_CONTEXTS") => false,
+                    Some("TRUSTED_AND_UNTRUSTED_CONTEXTS") => true,
+                    _ => return Err(ApiError::new("Error at parameter 'accessOptions': Error at property 'accessLevel': Value must be one of: [TRUSTED_CONTEXTS, TRUSTED_AND_UNTRUSTED_CONTEXTS].")),
+                };
+                self.access.insert((ext.to_string(), area), open);
+                Ok(Value::Null)
+            }
             _ => Err(ApiError::new(format!("Unknown Extension API - {method}"))),
         }
     }
@@ -269,6 +329,52 @@ impl ExtensionStorage {
 mod tests {
     use super::*;
     use crate::common::Outbox;
+
+    #[test]
+    fn session_is_hidden_from_content_scripts_until_the_extension_opens_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _) = make(d.path());
+        s.call(A, "storage.session.set", &[json!({ "k": 1 })]).unwrap();
+        let denied = s.call_from(A, false, "storage.session.get", &[json!(null)]).unwrap_err();
+        assert_eq!(denied.0, ACCESS_DENIED);
+        assert!(s.call_from(A, false, "storage.session.set", &[json!({ "x": 1 })]).is_err());
+        // Other areas are open by default; a content script cannot change the level itself.
+        assert!(s.call_from(A, false, "storage.local.get", &[json!(null)]).is_ok());
+        assert!(s.call_from(A, false, "storage.local.setAccessLevel", &[json!({ "accessLevel": "TRUSTED_CONTEXTS" })]).is_err());
+        s.call(A, "storage.session.setAccessLevel", &[json!({ "accessLevel": "TRUSTED_AND_UNTRUSTED_CONTEXTS" })]).unwrap();
+        assert_eq!(s.call_from(A, false, "storage.session.get", &[json!(null)]).unwrap(), json!({ "k": 1 }));
+        s.call(A, "storage.local.setAccessLevel", &[json!({ "accessLevel": "TRUSTED_CONTEXTS" })]).unwrap();
+        assert!(s.call_from(A, false, "storage.local.get", &[json!(null)]).is_err());
+        assert!(s.call(A, "storage.local.setAccessLevel", &[json!({ "accessLevel": "NOPE" })]).is_err());
+    }
+
+    #[test]
+    fn changes_of_a_closed_area_are_hidden_from_content_scripts() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _) = make(d.path());
+        assert!(s.event_hidden_from_content(A, "storage.onChanged", &[json!({}), json!("session")]));
+        assert!(s.event_hidden_from_content(A, "storage.session.onChanged", &[json!({})]));
+        assert!(!s.event_hidden_from_content(A, "storage.onChanged", &[json!({}), json!("local")]));
+        assert!(!s.event_hidden_from_content(A, "tabs.onCreated", &[]));
+        s.call(A, "storage.session.setAccessLevel", &[json!({ "accessLevel": "TRUSTED_AND_UNTRUSTED_CONTEXTS" })]).unwrap();
+        assert!(!s.event_hidden_from_content(A, "storage.session.onChanged", &[json!({})]));
+    }
+
+    #[test]
+    fn managed_values_replace_the_area_and_raise_on_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out) = make(d.path());
+        s.set_managed(A, Map::from_iter([("url".to_string(), json!("a")), ("n".to_string(), json!(1))]));
+        assert_eq!(s.get(A, Area::Managed, &Value::Null), json!({ "url": "a", "n": 1 }));
+        assert!(s.set(A, Area::Managed, &json!({ "x": 1 })).is_err());
+        out.drain();
+        s.set_managed(A, Map::from_iter([("url".to_string(), json!("b"))]));
+        let ev = out.drain();
+        let global = ev.iter().find(|e| e.name == "storage.onChanged").unwrap();
+        assert_eq!(global.args, vec![json!({ "url": { "oldValue": "a", "newValue": "b" }, "n": { "oldValue": 1 } }), json!("managed")]);
+        s.set_managed(A, Map::from_iter([("url".to_string(), json!("b"))]));
+        assert!(out.drain().is_empty(), "nothing changed");
+    }
 
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

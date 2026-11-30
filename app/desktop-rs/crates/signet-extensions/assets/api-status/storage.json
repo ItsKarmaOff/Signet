@@ -1,5 +1,5 @@
 {
-  "status": "partial",
-  "notes": "",
+  "status": "implemented",
+  "notes": "setAccessLevel hides session (or any area) from content scripts, onChanged included. managed reads the policy files (3rdparty.extensions.<id>) through the manifest storage.managed_schema, and is empty without a policy.",
   "members": {}
 }
