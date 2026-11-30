@@ -32,6 +32,7 @@ pub mod userscripts;
 pub mod messaging;
 pub mod host;
 pub mod assets;
+pub mod context_kind;
 pub mod webrequest;
 pub mod webnavigation;
 pub mod downloads;
