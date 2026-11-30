@@ -84,6 +84,12 @@ impl Stage {
     }
 }
 
+/// What the page-side installer needs to validate `addListener` calls synchronously.
+pub fn plan() -> Value {
+    let stages: Map<String, Value> = Stage::ALL.iter().map(|s| (s.event().trim_start_matches("webRequest.").to_string(), json!(s.allowed_spec()))).collect();
+    json!({ "stages": stages, "types": RESOURCE_TYPES, "blockingDenied": BLOCKING_DENIED })
+}
+
 /// One body element of an upload.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BodyPart {

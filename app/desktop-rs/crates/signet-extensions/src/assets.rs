@@ -6,6 +6,7 @@
 
 pub const BRIDGE_JS: &str = include_str!("../assets/bridge.js");
 pub const INSTALL_JS: &str = include_str!("../assets/extension-apis-install.js");
+pub const NET_JS: &str = include_str!("../assets/extension-apis-net.js");
 pub const EXTENSION_APIS_JS: &str = include_str!("../assets/extension-apis.js");
 pub const WEBSTORE_JS: &str = include_str!("../assets/webstore.js");
 pub const API_CATALOG_JSON: &str = crate::catalog::CATALOG_JSON;
@@ -18,7 +19,7 @@ pub fn webstore_script() -> String {
 /// Script for an extension context: the config object, the bridge, the installer and the entry point.
 /// `config` is built by `ExtensionHost::page_script`.
 pub fn context_script(config: &serde_json::Value) -> String {
-    format!("globalThis.__signetExtensionConfig = {config};\n{BRIDGE_JS}\n;\n{INSTALL_JS}\n;\n{EXTENSION_APIS_JS}\n")
+    format!("globalThis.__signetExtensionConfig = {config};\n{BRIDGE_JS}\n;\n{INSTALL_JS}\n;\n{NET_JS}\n;\n{EXTENSION_APIS_JS}\n")
 }
 
 #[cfg(test)]
@@ -27,7 +28,7 @@ mod tests {
 
     #[test]
     fn scripts_are_ascii_dash_free_and_assemble() {
-        for (name, s) in [("bridge", BRIDGE_JS), ("install", INSTALL_JS), ("entry", EXTENSION_APIS_JS), ("webstore", WEBSTORE_JS), ("catalog", API_CATALOG_JSON)] {
+        for (name, s) in [("bridge", BRIDGE_JS), ("install", INSTALL_JS), ("net", NET_JS), ("entry", EXTENSION_APIS_JS), ("webstore", WEBSTORE_JS), ("catalog", API_CATALOG_JSON)] {
             assert!(!s.contains('\u{2014}') && !s.contains('\u{2013}'), "{name} has a long dash");
         }
         let s = context_script(&serde_json::json!({ "id": "x" }));

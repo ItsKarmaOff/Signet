@@ -154,6 +154,7 @@ pub fn install_plan() -> Value {
         "authEvent": AUTH_EVENT,
         "authResponseMethod": AUTH_RESPONSE_METHOD,
         "authListenersMethod": AUTH_LISTENERS_METHOD,
+        "webRequestPlan": crate::webrequest::plan(),
     })
 }
 
