@@ -25,6 +25,7 @@ mod scripting;
 mod shared;
 mod tabhost;
 mod ui;
+mod webapis;
 mod wire;
 
 use std::collections::HashMap;
@@ -95,6 +96,9 @@ pub struct State {
     pub(super) rt: Option<Runtime>,
     /// Proxy 407 challenges waiting for an extension's answer, by broker key.
     pub(super) proxy_auth: HashMap<String, signet_web::AuthRequest>,
+    /// Downloads held until `onDeterminingFilename` listeners answered (by engine id), and the ones released.
+    pub(super) dl_wait: HashMap<u32, signet_web::DownloadRequest>,
+    pub(super) dl_passed: std::collections::HashSet<u32>,
 }
 
 /// Called once after the browser core exists and the web layer is initialized.

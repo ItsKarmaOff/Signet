@@ -310,6 +310,8 @@ pub enum WebEvent {
     AuthRequest { view: ViewId, request: AuthRequest },
     /// Certificate error when the certificate handler answered [`CertificateDecision::Ask`].
     CertificateErrorPrompt { view: ViewId, request: CertificateErrorRequest },
+    /// Posted by [`post_wake`] from any thread: lets the app run its own main-thread work promptly (`view()` is `ViewId(0)`).
+    Wake { token: u64 },
 }
 
 impl WebEvent {
@@ -328,6 +330,7 @@ impl WebEvent {
             | RequestBlocked { view, .. } | MainFrameResponse { view, .. } | DevToolsEvent { view, .. }
             | MediaSession { view, .. } | JsDialogRequest { view, .. } | AuthRequest { view, .. }
             | CertificateErrorPrompt { view, .. } => *view,
+            Wake { .. } => ViewId(0),
         }
     }
 }

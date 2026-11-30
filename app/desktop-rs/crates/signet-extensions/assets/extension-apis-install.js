@@ -453,6 +453,11 @@
       installed.push('webRequest.onAuthRequired')
     }
 
+    // 7b. webRequest, webNavigation and downloads events (extension-apis-net.js).
+    if (root.__signetInstallNetApis) {
+      root.__signetInstallNetApis({ chrome: chrome, ns: ns, event: event, bridge: bridge, granted: granted, plan: plan, installed: installed, contentScript: contentScript })
+    }
+
     // 8. Safety net: whatever Signet does not provide must not crash an extension.
     var NOT_SUPPORTED = function (path) { return 'chrome.' + path + ' is not supported in Signet' }
     function stubClass(name) {

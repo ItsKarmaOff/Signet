@@ -98,7 +98,10 @@ wrap_display_handler! {
 
     impl DisplayHandler {
         fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
-            let is_main = frame.map(|f| f.is_main() == 1).unwrap_or(true);
+            let is_main = frame.as_ref().map(|f| f.is_main() == 1).unwrap_or(true);
+            if crate::frame_observe::is_on() {
+                crate::frame_observe::report(self.view, frame.as_deref(), &s(url), crate::frame_observe::FrameEventKind::Address);
+            }
             push_event(WebEvent::AddressChanged { view: self.view, url: s(url), is_main_frame: is_main });
         }
 
@@ -186,7 +189,11 @@ wrap_load_handler! {
             });
         }
 
-        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _t: TransitionType) {
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, t: TransitionType) {
+            if crate::frame_observe::is_on() {
+                let url = frame.as_ref().map(|f| userfree(&f.url())).unwrap_or_default();
+                crate::frame_observe::report(self.view, frame.as_deref(), &url, crate::frame_observe::FrameEventKind::Start { transition: t.as_ref().clone() as u32 });
+            }
             crate::view::tlog(|| format!("load_start view={}", self.view.0));
             if let Some(f) = frame.as_ref().filter(|f| f.is_main() == 1) {
                 crate::startup::mark_with(|| format!("web.load_start view={} {}", self.view.0, userfree(&f.url())));
@@ -200,6 +207,10 @@ wrap_load_handler! {
         }
 
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: ::std::os::raw::c_int) {
+            if crate::frame_observe::is_on() {
+                let url = frame.as_ref().map(|f| userfree(&f.url())).unwrap_or_default();
+                crate::frame_observe::report(self.view, frame.as_deref(), &url, crate::frame_observe::FrameEventKind::End { http_status: http_status_code });
+            }
             if let Some(f) = frame.as_ref().filter(|f| f.is_main() == 1) {
                 crate::startup::mark_with(|| format!("web.load_end view={} {}", self.view.0, userfree(&f.url())));
             }
@@ -221,8 +232,11 @@ wrap_load_handler! {
             error_text: Option<&CefString>,
             failed_url: Option<&CefString>,
         ) {
-            let is_main = frame.map(|f| f.is_main() == 1).unwrap_or(true);
+            let is_main = frame.as_ref().map(|f| f.is_main() == 1).unwrap_or(true);
             let code: i32 = error_code.as_ref().clone() as i32;
+            if crate::frame_observe::is_on() {
+                crate::frame_observe::report(self.view, frame.as_deref(), &s(failed_url), crate::frame_observe::FrameEventKind::Error { code, text: s(error_text) });
+            }
             if std::env::var_os("SIGNET_WEB_DEBUG").is_some() {
                 eprintln!("[signet-web] load error {code} {} {}", s(error_text), s(failed_url));
             }
@@ -680,6 +694,19 @@ wrap_request_handler! {
 }
 
 
+/// The webRequest stages before a request is sent (see `net_observe`).
+fn net_before(view: ViewId, initiator: &str, frame: Option<&Frame>, request: &mut Request) -> ReturnValue {
+    use sys::cef_return_value_t as R;
+    match crate::net_observe::before_request(view, initiator, frame, request) {
+        Some(crate::net_observe::NetAnswer::Cancel) => ReturnValue::from(R::RV_CANCEL),
+        Some(crate::net_observe::NetAnswer::Redirect(to)) => {
+            request.set_url(Some(&CefString::from(to.as_str())));
+            ReturnValue::from(R::RV_CONTINUE)
+        }
+        _ => ReturnValue::from(R::RV_CONTINUE),
+    }
+}
+
 wrap_resource_request_handler! {
     struct SignetResourceRequest { view: ViewId, initiator: String }
 
@@ -708,10 +735,11 @@ wrap_resource_request_handler! {
             use sys::cef_return_value_t as R;
             let go = ReturnValue::from(R::RV_CONTINUE);
             let Some(request) = request else { return go };
-            let Some(filter) = crate::hooks::REQUEST_FILTER.read().ok().and_then(|g| g.clone()) else { return go };
+            let Some(filter) = crate::hooks::REQUEST_FILTER.read().ok().and_then(|g| g.clone()) else {
+                return net_before(self.view, &self.initiator, frame.as_deref(), request);
+            };
             let url = userfree(&request.url());
             let rt = ResourceType::from_raw(request.resource_type().as_ref().clone() as i32);
-            let _ = frame;
             let is_main = rt == ResourceType::MainFrame;
             let first_party = if is_main {
                 url.clone()
@@ -732,7 +760,7 @@ wrap_resource_request_handler! {
                 initiator: crate::extension::from_nav(&self.initiator),
             };
             match filter(&info) {
-                RequestDecision::Allow => go,
+                RequestDecision::Allow => net_before(self.view, &self.initiator, frame.as_deref(), request),
                 RequestDecision::Block => {
                     crate::hooks::push_io_event(crate::hooks::IoEvent::RequestBlocked {
                         view: self.view,
@@ -755,6 +783,36 @@ wrap_resource_request_handler! {
             }
         }
 
+        fn on_resource_redirect(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+            new_url: Option<&mut CefString>,
+        ) {
+            if let (Some(req), Some(resp), Some(to)) = (request, response, new_url) {
+                crate::net_observe::redirect(self.view, &self.initiator, frame.as_deref(), req, resp, &to.to_string());
+            }
+        }
+
+        fn on_resource_load_complete(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+            status: UrlrequestStatus,
+            _received_content_length: i64,
+        ) {
+            if !crate::net_observe::any_wanted() {
+                return;
+            }
+            let Some(req) = request else { return };
+            let ok = matches!(status.as_ref(), sys::cef_urlrequest_status_t::UR_SUCCESS);
+            crate::net_observe::complete(self.view, &self.initiator, frame.as_deref(), req, response.as_deref(), ok);
+        }
+
         fn on_resource_response(
             &self,
             _browser: Option<&mut Browser>,
@@ -763,6 +821,10 @@ wrap_resource_request_handler! {
             response: Option<&mut Response>,
         ) -> ::std::os::raw::c_int {
             let (Some(request), Some(response)) = (request, response) else { return 0 };
+            if let Some(to) = crate::net_observe::response(self.view, &self.initiator, frame.as_deref(), request, response) {
+                request.set_url(Some(&CefString::from(to.as_str())));
+                return 1;
+            }
             let rt = ResourceType::from_raw(request.resource_type().as_ref().clone() as i32);
             let is_main = rt == ResourceType::MainFrame;
             let sub = rt == ResourceType::SubFrame;

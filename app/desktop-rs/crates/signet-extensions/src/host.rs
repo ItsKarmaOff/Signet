@@ -41,9 +41,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod scripting_ext;
+mod web;
+pub use web::{NavEvent, WebApis, WebEffect};
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
-const WATCHED_PERMISSIONS: [&str; 5] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider"];
+const WATCHED_PERMISSIONS: [&str; 6] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads"];
 
 pub struct HostConfig {
     /// Data folder of the app (`Signet GPUI/`): extensions, storage and state files live under it.
@@ -152,6 +154,8 @@ pub enum Effect {
     UninstallPrompt { call_id: u64, extension_id: String, name: String },
     /// Open a URL in a tab (uninstall URL...).
     OpenUrl { url: String },
+    /// webRequest, webNavigation and downloads (see `host/web.rs`).
+    Web(WebEffect),
     /// Development log line.
     Log(String),
 }
@@ -232,6 +236,7 @@ pub struct ExtensionHost {
     action_model: ActionModel,
     notifications: ExtensionNotifications,
     navigation: NavigationExtras,
+    web: WebApis,
     tabs_extras: TabsExtras,
     storage: ExtensionStorage,
     offscreen: Offscreen,
@@ -326,6 +331,7 @@ impl ExtensionHost {
             action_model: ActionModel::new(),
             notifications,
             navigation: NavigationExtras::new(emitter.clone()),
+            web: WebApis::new(emitter.clone(), &data),
             tabs_extras: TabsExtras::default(),
             storage: ExtensionStorage::new(data.join("Extension Storage"), emitter.clone()),
             offscreen: Offscreen::default(),
@@ -414,6 +420,7 @@ impl ExtensionHost {
         t.register(&["webRequest", "webRequestAuthProvider"], AUTH_RESPONSE_METHOD);
         t.register(&["webRequest", "webRequestAuthProvider"], AUTH_LISTENERS_METHOD);
         self.register_scripting_methods();
+        self.web_register_methods();
     }
 
     /// Methods an extension may call, with the permissions that unlock them (for the web layer's own filtering).
@@ -509,6 +516,8 @@ impl ExtensionHost {
         self.storage.clear_session(id);
         self.scripts.unload(id);
         self.events.forget(id);
+        self.web_extension_gone(id);
+        self.web_hooks(fx);
         self.refresh_holders();
         fx.push(Effect::UnloadExtension { id: id.to_string() });
         fx.push(Effect::ExtensionsChanged);
@@ -873,6 +882,7 @@ impl ExtensionHost {
         for (e, outcome) in self.auth.context_gone(&ext, context_id) {
             fx.push(Effect::ProxyAuth { key: e, outcome });
         }
+        self.web_context_gone(context_id, &mut fx);
         self.deliveries(d, &mut fx);
         fx
     }
@@ -907,6 +917,7 @@ impl ExtensionHost {
         self.action_model.forget_tab(tab_id);
         self.dnr.tab_gone(tab_id);
         self.navigation.forget(tab_id);
+        self.web_forget_tab(tab_id);
     }
 
     /// A tab is tracked for `webNavigation`.
@@ -1071,6 +1082,7 @@ impl ExtensionHost {
             }
             fx.extend(self.reload_unpacked(&path));
         }
+        self.web_tick(now, &mut fx);
         self.flush_due();
         self.pump(&mut fx);
         fx
@@ -1421,6 +1433,7 @@ impl ExtensionHost {
             "windows" => finish(self.windows_call(method, args, tabs)),
             "runtime" => return self.runtime_call(call, method, args, manifest, fx),
             "i18n" => ok_val(self.all_messages(ext, manifest)),
+            _ if self.web_handles(method) => self.web_call(call, method, args, tabs, fx),
             "management" => ok_val(self.registry.get(ext).map(Self::management_info).unwrap_or(Value::Null)),
             _ if method == INSTALLED_METHOD => {
                 self.log_installed(ext, &a(0), fx);

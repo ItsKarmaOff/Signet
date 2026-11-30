@@ -8,7 +8,6 @@ use signet_extensions::common::{ApiContext, ContextKind};
 use signet_extensions::tabs::TabHost as _;
 use signet_extensions::crx::is_store_url;
 use signet_extensions::host::Call;
-use signet_extensions::navigation::{is_fragment_change, FrameInfo as NavFrame};
 use signet_web::{ViewId, WebEvent};
 
 use super::bridge::{extension_id_of, frame_number, parse_message, tab_number, unwrap_content, Msg, SIZE_CHANNEL};
@@ -32,26 +31,17 @@ impl Core {
                 _ => {}
             },
             WebEvent::Created { .. } => self.ext_refresh_views(&shared),
-            WebEvent::Closed { view } => self.ext_view_closed(&shared, *view),
-            WebEvent::LoadStart { view, is_main_frame: true, url } => {
-                if let Some(tab) = self.ext_tab_of(*view) {
-                    self.ext_navigation_event("webNavigation.onBeforeNavigate", tab, url, false);
-                }
+            WebEvent::Closed { view } => {
+                self.ext_forget_view_frames(&shared, *view);
+                self.ext_view_closed(&shared, *view)
             }
-            WebEvent::AddressChanged { view, url, is_main_frame: true } => self.ext_address_changed(&shared, *view, url),
-            WebEvent::LoadEnd { view, is_main_frame, url, .. } => {
-                self.ext_offscreen_loaded(&shared, *view);
-                if *is_main_frame && let Some(tab) = self.ext_tab_of(*view) {
-                    self.ext_navigation_event("webNavigation.onDOMContentLoaded", tab, url, false);
-                    self.ext_navigation_event("webNavigation.onCompleted", tab, url, false);
-                }
-            }
-            WebEvent::LoadError { view, code, text, url, is_main_frame, .. } => {
+            // webNavigation comes from the frame hook (see `webapis`).
+            WebEvent::Wake { .. } => self.ext_drain_web(&shared),
+            WebEvent::DownloadProgress { progress, .. } => self.ext_download_progress(&shared, progress),
+            WebEvent::LoadEnd { view, .. } => self.ext_offscreen_loaded(&shared, *view),
+            WebEvent::LoadError { view, text, .. } => {
                 if let Some(ext) = self.phase3.extensions.rt.as_ref().and_then(|r| r.offscreen.get(view).cloned()) {
                     let fx = shared.host().offscreen_failed(&ext, text);
-                    self.ext_apply(fx);
-                } else if *is_main_frame && *code != -3 && let Some(tab) = self.ext_tab_of(*view) {
-                    let fx = shared.host().load_failed(tab, i64::from(*code), text, url, Some(&NavFrame::main()));
                     self.ext_apply(fx);
                 }
             }
@@ -117,29 +107,6 @@ impl Core {
             let fx = shared.host().offscreen_loaded(&ext, view.0 as i64);
             self.ext_apply(fx);
         }
-    }
-
-    fn ext_address_changed(&mut self, shared: &Arc<Shared>, view: ViewId, url: &str) {
-        let Some(tab) = self.ext_tab_of(view) else { return };
-        let previous = self.phase3.extensions.rt.as_mut().and_then(|r| r.last_url.insert(view, url.to_string()));
-        if is_fragment_change(previous.as_deref(), url) {
-            let fx = shared.host().navigated_in_page(tab, "main", true, url, Some(&NavFrame::main()));
-            self.ext_apply(fx);
-            self.ext_navigation_event("webNavigation.onHistoryStateUpdated", tab, url, true);
-        } else {
-            shared.host().frame_navigated(tab, "main", true, url);
-            self.ext_navigation_event("webNavigation.onCommitted", tab, url, true);
-        }
-    }
-
-    /// A `webNavigation` event of a main frame, for extensions with the `webNavigation` permission.
-    fn ext_navigation_event(&mut self, name: &str, tab: i64, url: &str, committed: bool) {
-        let mut details = json!({ "tabId": tab, "url": url, "frameId": 0, "parentFrameId": -1, "processId": -1, "timeStamp": now_ms() });
-        if committed && name.ends_with("onCommitted") {
-            details["transitionType"] = json!("link");
-            details["transitionQualifiers"] = json!([]);
-        }
-        self.ext_broadcast(Some("webNavigation"), name, &|_| vec![details.clone()]);
     }
 
     /// Extension shortcut pressed while a page has the focus.
@@ -286,6 +253,7 @@ impl Core {
     pub(super) fn ext_tick(&mut self) {
         let Some(shared) = self.ext_shared() else { return };
         self.ext_refresh_views(&shared);
+        self.ext_drain_web(&shared);
         for item in shared.take_inbox() {
             let fx = match item {
                 Inbox::Permission { ticket, allowed } => shared.host().permission_answer(ticket, allowed),
@@ -372,6 +340,10 @@ impl Core {
             match before.get(core) {
                 None => {
                     shared.host().tab_created(tab.id, &tab.url);
+                    if let Some(source_tab) = tab.opener_tab_id {
+                        let fx = shared.host().nav_event(signet_extensions::host::NavEvent::Target { source_tab, source_frame: 0, url: tab.url.clone(), tab: tab.id });
+                        self.ext_apply(fx);
+                    }
                     self.ext_broadcast(None, "tabs.onCreated", &|sensitive| vec![tab.to_chrome_tab(sensitive)]);
                 }
                 Some(prev) if prev != sig => {

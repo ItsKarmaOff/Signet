@@ -36,6 +36,8 @@ pub struct Shared {
     pub popup_view: AtomicU64,
     /// Views to the extension's tab number, refreshed by the main thread.
     pub view_tab: RwLock<HashMap<ViewId, i64>>,
+    /// webRequest, webNavigation and downloads plumbing (see `webapis`).
+    pub web: super::webapis::WebShared,
 }
 
 impl Shared {
@@ -50,6 +52,7 @@ impl Shared {
             dnr_on: AtomicBool::new(false),
             popup_view: AtomicU64::new(0),
             view_tab: RwLock::new(HashMap::new()),
+            web: Default::default(),
         }
     }
 

@@ -29,6 +29,7 @@ pub fn install(shared: &Arc<Shared>) {
     hooks::add_bundle_part(200, move |f| bundle(&s, f));
     let s = shared.clone();
     hooks::add_request_hook(100, move |r| request(&s, r));
+    super::webapis::install(shared);
 }
 
 fn is_page_url(url: &str) -> bool {

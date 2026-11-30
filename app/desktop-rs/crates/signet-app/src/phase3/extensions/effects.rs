@@ -228,6 +228,7 @@ impl Core {
             Effect::OpenUrl { url } => {
                 self.open_tab(&url, OpenOptions { activate: true, after_tab_id: None, opener_id: None });
             }
+            Effect::Web(w) => return self.ext_web_effect(&shared, w),
             Effect::Log(s) => self.log(s),
         }
         vec![]
