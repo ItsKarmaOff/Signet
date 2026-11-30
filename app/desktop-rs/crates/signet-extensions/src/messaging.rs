@@ -9,6 +9,9 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+/// Prefix of the pseudo context that stands for a native messaging host.
+pub const NATIVE_PREFIX: &str = "native:";
+
 pub const NO_RECEIVER: &str = "Could not establish connection. Receiving end does not exist.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +209,15 @@ impl Messaging {
         let info = json!({ "portId": id, "name": name, "sender": sender.sender() });
         let event = if matches!(target, Target::External(_)) { "runtime.onConnectExternal" } else { "runtime.onConnect" };
         Ok((id, to.into_iter().map(|c| Delivery::ToContext { context_id: c, name: event.into(), args: vec![info.clone()] }).collect()))
+    }
+
+    /// A port to a native messaging host: its peer is the pseudo context `native:<port>`, which the host turns into process I/O.
+    pub fn open_native_port(&mut self, from: &str, name: &str) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        let peer = format!("{NATIVE_PREFIX}{id}");
+        self.ports.insert(id, Port { name: name.into(), opener: from.into(), peer: Some(peer), candidates: HashSet::new(), early: vec![] });
+        id
     }
 
     /// A context with an `onConnect` listener takes the port (the first one wins).

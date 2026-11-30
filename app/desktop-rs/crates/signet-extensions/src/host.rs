@@ -45,6 +45,10 @@ pub(crate) mod scripting_ext;
 pub(crate) mod web;
 pub use web::{NavEvent, WebApis, WebEffect};
 pub(crate) mod data_calls;
+pub(crate) mod native;
+pub(crate) mod rtstate;
+use rtstate::RtState;
+pub use native::NativeOp;
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
 const WATCHED_PERMISSIONS: [&str; 6] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads"];
@@ -167,6 +171,8 @@ pub enum Effect {
     OpenUrl { url: String },
     /// webRequest, webNavigation and downloads (see `host/web.rs`).
     Web(WebEffect),
+    /// A native messaging host process to start, write to or stop.
+    Native(NativeOp),
     /// Development log line.
     Log(String),
 }
@@ -222,6 +228,11 @@ fn finish(r: ApiResult<Value>) -> CrxResult {
     }
 }
 
+/// The user's home folder (native messaging hosts of Chrome live under it).
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
 fn reply(call_id: u64, result: CrxResult) -> Effect {
     Effect::Reply { call_id, result }
 }
@@ -274,6 +285,9 @@ pub struct ExtensionHost {
     pub(crate) last_hooks: Vec<DnrEvent>,
     pub(crate) last_commands_key: String,
     pub(crate) data: data_calls::DataApis,
+    /// Where native messaging host manifests are looked for.
+    pub(crate) native_locations: crate::native_messaging::manifest::Locations,
+    pub(crate) rt: RtState,
 }
 
 impl ExtensionHost {
@@ -367,6 +381,8 @@ impl ExtensionHost {
             last_hooks: vec![],
             last_commands_key: String::new(),
             data: data_calls::DataApis::new(&data),
+            native_locations: crate::native_messaging::manifest::locations(cfg.platform, home_dir().as_deref(), &data),
+            rt: RtState::default(),
             out,
             shared,
             cfg,
@@ -1157,6 +1173,7 @@ impl ExtensionHost {
     pub(crate) fn deliveries(&mut self, ds: Vec<Delivery>, fx: &mut Vec<Effect>) {
         for d in ds {
             match d {
+                Delivery::ToContext { context_id, name, args } if context_id.starts_with(crate::messaging::NATIVE_PREFIX) => self.native_delivery(&context_id, &name, args, fx),
                 Delivery::ToContext { context_id, name, args } => fx.push(Effect::ToContext { context_id, name, args }),
                 Delivery::Reply { call_id, result } => fx.push(reply(call_id, match result {
                     Ok(Value::Null) => CrxResult::Ok(None),

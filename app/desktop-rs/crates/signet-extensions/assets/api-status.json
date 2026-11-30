@@ -41,7 +41,7 @@
 "proxy":{"members":{},"status":"partial"},
 "publicSuffix":{"members":{},"status":"stub"},
 "readingList":{"members":{},"status":"implemented"},
-"runtime":{"members":{"connectNative":{"status":"stub"},"getPackageDirectoryEntry":{"status":"stub"},"getVersion":{"status":"stub"},"onConnectExternal":{"status":"stub"},"onMessageExternal":{"status":"stub"},"onUserScriptConnect":{"status":"stub"},"onUserScriptMessage":{"status":"stub"},"sendNativeMessage":{"status":"stub"}},"status":"partial"},
+"runtime":{"members":{"getPackageDirectoryEntry":{"status":"stub"},"getVersion":{"status":"stub"},"onConnectExternal":{"status":"stub"},"onMessageExternal":{"status":"stub"},"onUserScriptConnect":{"status":"stub"},"onUserScriptMessage":{"status":"stub"}},"status":"partial"},
 "scripting":{"members":{},"status":"implemented"},
 "search":{"members":{},"status":"implemented"},
 "sessions":{"members":{},"status":"implemented"},

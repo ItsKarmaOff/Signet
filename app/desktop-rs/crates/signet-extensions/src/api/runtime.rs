@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 pub struct Runtime;
 
-const PUBLIC: [&str; 7] = ["getContexts", "sendMessage", "connect", "openOptionsPage", "reload", "setUninstallURL", "getPlatformInfo"];
+const PUBLIC: [&str; 9] = ["getContexts", "sendMessage", "connect", "openOptionsPage", "reload", "setUninstallURL", "getPlatformInfo", "connectNative", "sendNativeMessage"];
 const INTERNAL: [&str; 7] = ["__reply", "__accept", "__decline", "__portPost", "__portClose", "__openContext", "__closeContext"];
 
 impl ApiNamespace for Runtime {
@@ -107,6 +107,20 @@ impl ApiNamespace for Runtime {
                 host.deliveries(d, fx);
                 Reply::ok()
             }
+            "runtime.connectNative" => match a(0).as_str() {
+                Some(app) => match host.native_connect(ext, ctx_id, app, None, fx) {
+                    Ok(port) => Reply::json(json!(port)),
+                    Err(e) => Reply::err(e),
+                },
+                None => Reply::err(errors::invocation(method)),
+            },
+            "runtime.sendNativeMessage" => match a(0).as_str() {
+                Some(app) => match host.native_connect(ext, ctx_id, app, Some((cx.call.id, a(1).clone())), fx) {
+                    Ok(_) => Reply::Later,
+                    Err(e) => Reply::err(e),
+                },
+                None => Reply::err(errors::invocation(method)),
+            },
             "runtime.openOptionsPage" => {
                 fx.push(Effect::OpenOptions { extension_id: ext.to_string() });
                 Reply::ok()

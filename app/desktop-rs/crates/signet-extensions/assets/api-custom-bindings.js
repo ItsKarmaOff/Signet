@@ -78,6 +78,23 @@
     if (state.id !== null) ports[state.id] = entry
     return entry
   }
+  // The host answers connect() with the port id, or with the reason it failed (the port then disconnects with lastError).
+  function attach(cx, entry, answer, label) {
+    answer.then(function (r) {
+      if (!r.ok) {
+        entry.state.closed = true
+        cx.withLastError(r.error, function () { cx.dispatch(entry.onDisconnect, [entry.port]) }, label)
+        return
+      }
+      entry.state.id = r.value
+      ports[r.value] = entry
+      entry.state.queue.splice(0).forEach(function (m) { cx.bridge.call('runtime.__portPost', [r.value, m]) })
+      if (entry.state.closed) {
+        delete ports[r.value]
+        cx.bridge.call('runtime.__portClose', [r.value])
+      }
+    })
+  }
   fns['runtime.connect'] = {
     raw: function (cx, spec) {
       return function () {
@@ -92,20 +109,23 @@
           throw new TypeError(MSG.invocation('runtime.connect', registry.signatureString(cx.types, spec.parameters, null), e.message))
         }
         var entry = newPort(cx, (info && info.name) || '', undefined)
-        cx.bridge.call('runtime.connect', [target || cx.id, { name: (info && info.name) || '' }]).then(function (r) {
-          if (!r.ok) {
-            entry.state.closed = true
-            cx.withLastError(r.error, function () { cx.dispatch(entry.onDisconnect, [entry.port]) }, 'runtime.connect')
-            return
-          }
-          entry.state.id = r.value
-          ports[r.value] = entry
-          entry.state.queue.splice(0).forEach(function (m) { cx.bridge.call('runtime.__portPost', [r.value, m]) })
-          if (entry.state.closed) {
-            delete ports[r.value]
-            cx.bridge.call('runtime.__portClose', [r.value])
-          }
-        })
+        attach(cx, entry, cx.bridge.call('runtime.connect', [target || cx.id, { name: (info && info.name) || '' }]), 'runtime.connect')
+        return entry.port
+      }
+    }
+  }
+  // connectNative(application): same port, the peer is a native messaging host process.
+  fns['runtime.connectNative'] = {
+    raw: function (cx, spec) {
+      return function (application) {
+        try {
+          if (arguments.length !== 1) throw { message: MSG.noMatch }
+          registry.matchArguments(cx.types, spec.parameters, null, false, [application])
+        } catch (e) {
+          throw new TypeError(MSG.invocation('runtime.connectNative', registry.signatureString(cx.types, spec.parameters, null), e.message))
+        }
+        var entry = newPort(cx, String(application), undefined)
+        attach(cx, entry, cx.bridge.call('runtime.connectNative', [application]), 'runtime.connectNative')
         return entry.port
       }
     }

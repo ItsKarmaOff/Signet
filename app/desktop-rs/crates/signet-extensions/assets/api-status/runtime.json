@@ -14,19 +14,11 @@
     "onUserScriptConnect": {
       "status": "stub"
     },
-    "connectNative": {
-      "status": "stub",
-      "notes": ""
-    },
     "getPackageDirectoryEntry": {
       "status": "stub",
       "notes": ""
     },
     "getVersion": {
-      "status": "stub",
-      "notes": ""
-    },
-    "sendNativeMessage": {
       "status": "stub",
       "notes": ""
     }
