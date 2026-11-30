@@ -334,7 +334,11 @@
       // Delegated availability checks (userScripts needs developer mode, management for web pages...) are answered by the host.
       if (alt.delegated && (config.delegated ? config.delegated[nsName] !== true : featureContext === 'web_page')) return false
       if (alt.deps && !alt.deps.every(depOk)) return false
-      if (!alt.contexts && parentAlts && !parentAlts.some(function (a) { return altOk(a, undefined, nsName) })) return false
+      if (!alt.contexts && parentAlts) {
+        // A member with a feature of its own (`"dependencies": []`) takes the contexts of the namespace but not its permission.
+        var inherit = alt.noParent ? parentAlts.map(function (a) { return Object.assign({}, a, { deps: undefined }) }) : parentAlts
+        if (!inherit.some(function (a) { return altOk(a, undefined, nsName) })) return false
+      }
       return true
     }
     function anyAlt(alts, parentAlts, nsName) {
@@ -356,7 +360,7 @@
           ok = memberTables(spec).some(function (table) {
             return Object.keys(table || {}).some(function (m) {
               var alts = memberAlts(table[m])
-              return alts && alts.some(function (a) { return a.contexts && altOk(a, undefined, name) })
+              return alts && alts.some(function (a) { return (a.contexts || a.noParent) && altOk(a, a.noParent ? spec.availability : undefined, name) })
             })
           })
         }

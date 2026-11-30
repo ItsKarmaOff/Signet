@@ -166,10 +166,12 @@ test('i18n predefined messages', () => {
   assert.strictEqual(rtl.i18n.getMessage('@@bidi_start_edge'), 'right')
 })
 
-test('i18n.getUILanguage and getAcceptLanguages', async () => {
-  const { chrome } = bind({}, { config: { messages: MESSAGES } })
-  assert.strictEqual(chrome.i18n.getUILanguage(), 'en-US')
-  assert.deepStrictEqual(await chrome.i18n.getAcceptLanguages(), ['en-US', 'en'])
+test('i18n.getUILanguage is the browser language, getAcceptLanguages and detectLanguage ask the host', async () => {
+  const { chrome, bridge } = bind({}, { config: { messages: MESSAGES, uiLanguage: 'fr-FR' }, responders: { 'i18n.getAcceptLanguages': () => ['fr-FR', 'fr'] } })
+  assert.strictEqual(chrome.i18n.getUILanguage(), 'fr-FR')
+  assert.deepStrictEqual(await chrome.i18n.getAcceptLanguages(), ['fr-FR', 'fr'])
+  chrome.i18n.detectLanguage('bonjour', () => {})
+  assert.ok(bridge.calls.some((c) => c.method === 'i18n.detectLanguage' && c.args[0] === 'bonjour'))
   assert.throws(() => chrome.i18n.getMessage(), /No matching signature/)
   assert.throws(() => chrome.i18n.getMessage(5), /Invalid type: expected string, found integer/)
 })

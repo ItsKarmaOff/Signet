@@ -51,7 +51,7 @@ use rtstate::RtState;
 pub use native::NativeOp;
 
 /// Permissions whose holders the emitter must know (`extensions_with`).
-const WATCHED_PERMISSIONS: [&str; 6] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads"];
+const WATCHED_PERMISSIONS: [&str; 7] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider", "downloads", "management"];
 
 pub struct HostConfig {
     /// Data folder of the app (`Signet GPUI/`): extensions, storage and state files live under it.
@@ -69,6 +69,8 @@ pub struct HostConfig {
     /// Pages build `chrome` with the schema driven binder, which sends full arity arguments and reports listeners.
     /// `SIGNET_API_BINDER=0` brings back the old installer for one release.
     pub api_binder: bool,
+    /// The user's languages in order (`chrome.i18n.getAcceptLanguages`); empty falls back to `locale`.
+    pub accept_languages: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 /// `SIGNET_API_BINDER=0` (or `false`) switches the binder off.
@@ -87,6 +89,7 @@ impl HostConfig {
             prodversion: crate::crx::DEFAULT_PRODVERSION.into(),
             now_ms: Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)),
             api_binder: binder_default(),
+            accept_languages: Arc::new(Vec::new),
         }
     }
 }
@@ -574,6 +577,7 @@ impl ExtensionHost {
         };
         self.out.emit(&id, "runtime.onInstalled", vec![details], true, true);
         self.loaded(&id, if was { "update" } else { "install" });
+        self.management_installed(&id);
         self.pump(&mut fx);
         fx
     }
@@ -607,6 +611,7 @@ impl ExtensionHost {
                 self.pinned = crate::registry::set_pinned(&self.pinned, id, false);
                 fx.push(Effect::PinnedChanged(self.pinned.clone()));
             }
+            self.management_event("management.onUninstalled", vec![json!(id)]);
             fx.push(Effect::ExtensionsChanged);
         }
         self.pump(&mut fx);
@@ -623,6 +628,10 @@ impl ExtensionHost {
                 self.deactivate(id, &mut fx);
             }
             self.registry.flush();
+            if let Some(i) = self.registry.get(id) {
+                let info = self.management_info(i);
+                self.management_event(if enabled { "management.onEnabled" } else { "management.onDisabled" }, vec![info]);
+            }
         }
         self.pump(&mut fx);
         fx
@@ -666,6 +675,7 @@ impl ExtensionHost {
                 self.unpacked.loaded(path, &l.id, &name, reloading, now as i64);
                 if fresh {
                     self.out.emit(&l.id, "runtime.onInstalled", vec![json!({ "reason": "install" })], true, true);
+                    self.management_installed(&l.id);
                 } else if reloading {
                     self.out.emit(&l.id, "runtime.onInstalled", vec![json!({ "reason": "update", "previousVersion": previous.unwrap_or_default() })], true, true);
                 }
@@ -700,6 +710,7 @@ impl ExtensionHost {
             self.deactivate(&id, &mut fx);
             self.registry.remove(&id);
             self.forget_data(&id);
+            self.management_event("management.onUninstalled", vec![json!(id)]);
         }
         fx.push(Effect::UnpackedPathsChanged(list));
         fx.push(Effect::ExtensionsChanged);
@@ -1271,11 +1282,11 @@ impl ExtensionHost {
                 vec![reply(call_id, CrxResult::ok(json!(status)))]
             }
             "management.getAll" => {
-                let all: Vec<Value> = self.registry.list().iter().map(Self::management_info).collect();
+                let all: Vec<Value> = self.registry.list().iter().map(|i| self.management_info(i)).collect();
                 vec![reply(call_id, CrxResult::ok(Value::Array(all)))]
             }
             "management.get" => match self.registry.get(a(0).as_str().unwrap_or("")) {
-                Some(i) => vec![reply(call_id, CrxResult::ok(Self::management_info(i)))],
+                Some(i) => vec![reply(call_id, CrxResult::ok(self.management_info(i)))],
                 None => vec![reply(call_id, CrxResult::err("Failed to find extension."))],
             },
             "management.setEnabled" => {
@@ -1308,27 +1319,6 @@ impl ExtensionHost {
             fx.insert(0, Effect::Log(format!("[webstore] {method} {shown}")));
         }
         fx
-    }
-
-    /// `chrome.management.ExtensionInfo` of an installed extension, as the store pages and `management.getSelf` see it.
-    pub(crate) fn management_info(i: &Installed) -> Value {
-        let m = &i.manifest.raw;
-        json!({
-            "id": i.id,
-            "name": i.name,
-            "shortName": m.get("short_name").and_then(|n| n.as_str()).unwrap_or(&i.name),
-            "description": i.manifest.description,
-            "version": i.version,
-            "mayDisable": true,
-            "enabled": i.enabled,
-            "isApp": false,
-            "type": "extension",
-            "installType": if i.source == Source::Unpacked { "development" } else { "normal" },
-            "offlineEnabled": false,
-            "optionsUrl": "",
-            "permissions": m.get("permissions").cloned().unwrap_or_else(|| json!([])),
-            "hostPermissions": m.get("host_permissions").cloned().unwrap_or_else(|| json!([])),
-        })
     }
 
     /// The user's answer to an `UninstallPrompt` (`management.uninstall` from a store page).

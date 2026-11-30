@@ -26,6 +26,7 @@ mod action;
 mod alarms;
 mod data;
 mod dnr;
+mod i18n;
 mod internal;
 mod management;
 mod menus;
@@ -117,7 +118,7 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &offscreen::Offscreen,
         &storage::Storage,
         &runtime::Runtime,
-        &management::I18n,
+        &i18n::I18n,
         &management::Management,
         &internal::Internal,
         &settings::Settings,
@@ -298,7 +299,7 @@ mod tests {
     /// What the page binder answers on its own (custom bindings, `fns['ns.member']`), without asking the host.
     fn client_side() -> HashSet<String> {
         let js = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/api-custom-bindings.js")).expect("custom bindings");
-        regex::Regex::new(r"fns\['([A-Za-z.]+)'\]").expect("regex").captures_iter(&js).map(|c| c[1].to_string()).collect()
+        regex::Regex::new(r"fns\['([A-Za-z0-9.]+)'\]").expect("regex").captures_iter(&js).map(|c| c[1].to_string()).collect()
     }
 
     /// One source of truth for "what is implemented": the registered namespaces (plus the binder's own members). The

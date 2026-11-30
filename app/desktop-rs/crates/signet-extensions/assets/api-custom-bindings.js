@@ -261,10 +261,8 @@
     return { messages: data.messages || {}, locale: String(data.locale || 'en').replace('_', '-') }
   }
   var RTL = /^(ar|fa|he|iw|ur|ps|sd|ug|yi|dv|ckb)(-|$)/i
-  fns['i18n.getUILanguage'] = { sync: function (v, cx) { return i18nData(cx).locale } }
-  fns['i18n.getAcceptLanguages'] = { local: function (v, cx) { var l = i18nData(cx).locale; return [l, l.split('-')[0]] } }
-  // No language detector in the page: same answer as before the binder (nothing detected).
-  fns['i18n.detectLanguage'] = { local: function () { return { isReliable: false, languages: [] } } }
+  // The language of the browser interface; getAcceptLanguages and detectLanguage are answered by the host.
+  fns['i18n.getUILanguage'] = { sync: function (v, cx) { return String(cx.config.uiLanguage || i18nData(cx).locale).replace('_', '-') } }
   fns['i18n.getMessage'] = {
     sync: function (v, cx) {
       var d = i18nData(cx)

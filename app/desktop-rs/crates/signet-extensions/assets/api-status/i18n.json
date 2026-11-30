@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "detectLanguage uses the whatlang detector (69 languages), getAcceptLanguages reads the site languages setting.",
   "members": {}
 }

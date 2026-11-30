@@ -20,6 +20,7 @@ rsa = "0.9"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 percent-encoding = "2"
 png = "0.17"
+whatlang = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
