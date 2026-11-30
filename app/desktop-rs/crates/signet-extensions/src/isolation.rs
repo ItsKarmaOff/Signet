@@ -625,3 +625,20 @@ mod tests {
         }
     }
 }
+
+// The web layer world state machine has no CEF types; it is compiled here too so its tests run with this crate.
+#[cfg(test)]
+#[path = "../../signet-web/src/isolated_core.rs"]
+mod web_isolated_core;
+
+#[cfg(test)]
+mod web_contract {
+    use super::*;
+
+    #[test]
+    fn routes_and_world_names_agree_with_the_web_layer() {
+        let name = world_name("abcdefghijklmnopabcdefghijklmnop", &WorldKind::UserScript(Some("w".into())));
+        let js = route(&name, "go();");
+        assert_eq!(super::web_isolated_core::split_route(&js), Some((name.as_str(), "go();")));
+    }
+}
