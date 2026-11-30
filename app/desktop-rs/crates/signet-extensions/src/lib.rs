@@ -27,6 +27,8 @@ pub mod unpacked;
 pub mod router;
 pub mod storage;
 pub mod contentscripts;
+pub mod scripting;
+pub mod userscripts;
 pub mod messaging;
 pub mod host;
 pub mod assets;

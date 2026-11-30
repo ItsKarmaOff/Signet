@@ -195,6 +195,7 @@ impl Core {
                 let result = self.ext_tab_action(&shared, &extension_id, &method, &args);
                 return shared.host().tab_action_done(call_id, result);
             }
+            Effect::Scripting { call_id, job } => return self.ext_scripting(&shared, call_id, *job),
             Effect::OpenOptions { extension_id } => self.ext_open_options(&shared, &extension_id),
             Effect::RunAction { extension_id, popup_url } => self.ext_run_action(&extension_id, popup_url),
             Effect::ExtensionsChanged => {

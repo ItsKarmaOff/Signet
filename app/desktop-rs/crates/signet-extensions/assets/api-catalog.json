@@ -652,8 +652,8 @@
   ],
   "events": [],
   "constants": {
-   "ExecutionWorld": {},
-   "StyleOrigin": {}
+   "ExecutionWorld": { "ISOLATED": "ISOLATED", "MAIN": "MAIN", "USER_SCRIPT": "USER_SCRIPT" },
+   "StyleOrigin": { "AUTHOR": "AUTHOR", "USER": "USER" }
   }
  },
  "storage": {
@@ -1591,7 +1591,7 @@
   ],
   "events": [],
   "constants": {
-   "ExecutionWorld": {}
+   "ExecutionWorld": { "MAIN": "MAIN", "USER_SCRIPT": "USER_SCRIPT" }
   }
  },
  "accessibilityFeatures": {

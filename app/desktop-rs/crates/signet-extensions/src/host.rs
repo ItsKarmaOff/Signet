@@ -40,6 +40,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod scripting_ext;
+
 /// Permissions whose holders the emitter must know (`extensions_with`).
 const WATCHED_PERMISSIONS: [&str; 5] = ["proxy", "privacy", "webNavigation", "webRequest", "webRequestAuthProvider"];
 
@@ -127,6 +129,8 @@ pub enum Effect {
     /// A tab action the host cannot do itself (`create`, `update`, `remove`, `reload`, `executeScript`...): do it, then
     /// call `tab_action_done(call_id, result)`.
     TabAction { call_id: u64, extension_id: String, method: String, args: Vec<Value> },
+    /// Run a `chrome.scripting` / `chrome.userScripts` job in the frames of a tab, then call `script_finished(call_id, ...)`.
+    Scripting { call_id: u64, job: Box<crate::scripting::ScriptJob> },
     /// Open the extension's options page in a tab.
     OpenOptions { extension_id: String },
     /// A shortcut asks to click the extension's button: open `popup_url` under it (ask the toolbar first, see
@@ -239,6 +243,9 @@ pub struct ExtensionHost {
     perm_calls: HashMap<u64, u64>,
     offscreen_calls: HashMap<String, u64>,
     tab_calls: HashSet<u64>,
+    /// Scripting jobs in flight: call id to whether it answers with injection results.
+    script_calls: HashMap<u64, bool>,
+    scripts: crate::scripting::Scripts,
     /// Extensions currently loaded in the engine.
     active: HashSet<String>,
     install_ticket: u64,
@@ -329,6 +336,8 @@ impl ExtensionHost {
             perm_calls: HashMap::new(),
             offscreen_calls: HashMap::new(),
             tab_calls: HashSet::new(),
+            script_calls: HashMap::new(),
+            scripts: crate::scripting::Scripts::new(data.join("extension-scripts.json")),
             active: HashSet::new(),
             install_ticket: 0,
             install_prompts: HashMap::new(),
@@ -404,6 +413,7 @@ impl ExtensionHost {
         t.register(&[""], INSTALLED_METHOD);
         t.register(&["webRequest", "webRequestAuthProvider"], AUTH_RESPONSE_METHOD);
         t.register(&["webRequest", "webRequestAuthProvider"], AUTH_LISTENERS_METHOD);
+        self.register_scripting_methods();
     }
 
     /// Methods an extension may call, with the permissions that unlock them (for the web layer's own filtering).
@@ -448,6 +458,7 @@ impl ExtensionHost {
         known.extend(self.grants.known_ids());
         known.extend(self.alarms.scheduler.known_ids());
         known.extend(self.storage.known_ids());
+        known.extend(self.scripts.known_ids());
         known.extend(PersistedStore::known_ids(&self.dnr.store));
         known.sort();
         known.dedup();
@@ -496,6 +507,7 @@ impl ExtensionHost {
         self.dnr.remove_extension(id);
         self.alarms.scheduler.suspend(id);
         self.storage.clear_session(id);
+        self.scripts.unload(id);
         self.events.forget(id);
         self.refresh_holders();
         fx.push(Effect::UnloadExtension { id: id.to_string() });
@@ -510,6 +522,7 @@ impl ExtensionHost {
         self.grants.drop_extension(id);
         self.alarms.scheduler.remove(id);
         self.storage.forget(id);
+        self.scripts.remove(id);
         self.uninstall_urls.remove(id);
     }
 
@@ -930,6 +943,7 @@ impl ExtensionHost {
                 let (js, css) = plan.load(&item.dir);
                 out.push(Injection { extension_id: item.id.clone(), run_at: plan.run_at, css: plan.css_source(&css), js: plan.js_source(&js) });
             }
+            out.extend(self.dynamic_injections(&item.id, &item.dir, &ctx, phase));
         }
         out
     }
@@ -1080,6 +1094,7 @@ impl ExtensionHost {
         self.settings.flush();
         self.dnr.store.flush();
         self.menus.flush();
+        self.scripts.flush();
         self.registry.flush();
     }
 
@@ -1401,6 +1416,7 @@ impl ExtensionHost {
                 },
                 _ => ok_val(json!(self.offscreen.has(ext))),
             },
+            "scripting" | "userScripts" => return self.scripting_call(call, method, args, manifest, tabs, fx),
             "tabs" => return self.tabs_call(call, method, args, manifest, tabs, fx),
             "windows" => finish(self.windows_call(method, args, tabs)),
             "runtime" => return self.runtime_call(call, method, args, manifest, fx),

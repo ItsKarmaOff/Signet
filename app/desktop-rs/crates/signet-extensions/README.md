@@ -79,10 +79,10 @@ Known limitations of this strategy (Electron had them partly, others are new):
 - Strict page CSP does not block injection (the browser process executes the script), but extensions that inject `<script>`
   elements see the CSP.
 - Not provided (placeholders that report "not supported in Signet", from `assets/api-catalog.json`): `sidePanel`, `debugger`,
-  `tabCapture`, `userScripts`, `identity` flows, `nativeMessaging`, `declarativeContent`, `downloads`, `cookies`, `history`,
-  `bookmarks`, `webRequest` listeners other than `onAuthRequired`, `scripting`, `webNavigation` events other than errors and
+  `tabCapture`, `identity` flows, `nativeMessaging`, `declarativeContent`, `downloads`, `cookies`, `history`,
+  `bookmarks`, `webRequest` listeners other than `onAuthRequired`, `webNavigation` events other than errors and
   fragment changes. `tabs` and `windows` cover query/get and delegate `create/update/remove/reload` to the browser (`TabAction`).
-  The next batches in order of value: `scripting.executeScript`, `cookies`, `webNavigation` main events, `webRequest`
+  The next batches in order of value: `cookies`, `webNavigation` main events, `webRequest`
   (observation), `nativeMessaging`, `downloads`.
 - Web Store: the `chrome.webstorePrivate` method names and result strings were written from memory of the Electron library;
   verify them against the live store (`assets/webstore.js`).
@@ -97,6 +97,8 @@ Known limitations of this strategy (Electron had them partly, others are new):
 | `commands` | `shared/extension-commands.ts`, `apis/commands.ts` | 21 |
 | `catalog` + `assets/api-catalog.json` | `shared/extension-api-catalog.ts` (JSON generated from the TS) | 8 |
 | `shared` | `shared/extension-apis.ts` | 5 |
+| `scripting` | new (`chrome.scripting`: executeScript, insertCSS/removeCSS, registered content scripts; per frame permission checks; the injection JS reports results on `signet-crx-script`) | 10 + Node test |
+| `userscripts` | new (`chrome.userScripts`: register/update/unregister/getScripts, worlds, execute; `USER_SCRIPT` world is a function scope without `chrome`, `csp` and `messaging` are stored only) | 4 |
 | `reload` | `unpacked-reload.ts`, `action-relay.ts` | 14 |
 | `unpacked` | `unpacked.ts` (folders, `notify` watcher, state for Settings) | 7 |
 | `dnr_match` | `apis/dnr-match.ts` | 33 |

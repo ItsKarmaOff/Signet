@@ -75,6 +75,11 @@ impl Contexts {
         self.by_id.get(id)
     }
 
+    /// The content script context of an extension in a frame.
+    pub fn content_of(&self, view: ViewId, frame: &str, ext: &str) -> Option<Ctx> {
+        self.by_id.values().find(|c| c.kind == Kind::Content && c.view == view && c.frame == frame && c.ext == ext).cloned()
+    }
+
     /// The extension page or background context of a frame.
     pub fn page_of(&self, view: ViewId, frame: &str) -> Option<&Ctx> {
         self.by_id.values().find(|c| c.view == view && c.frame == frame && c.kind != Kind::Content)

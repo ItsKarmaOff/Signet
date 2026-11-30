@@ -83,6 +83,10 @@
     }
     function call(method, args) {
       var rest = Array.prototype.slice.call(args)
+      // Functions cannot cross the bridge: scripting.executeScript sends the source of `func`.
+      if (method === 'scripting.executeScript' && rest[0] && typeof rest[0].func === 'function') {
+        rest[0] = Object.assign({}, rest[0], { func: Function.prototype.toString.call(rest[0].func) })
+      }
       var callback = typeof rest[rest.length - 1] === 'function' ? rest.pop() : undefined
       while (rest.length && rest[rest.length - 1] === undefined) rest.pop()
       var result = bridge.call(method, rest).then(function (r) {

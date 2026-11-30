@@ -28,6 +28,7 @@ impl Core {
             WebEvent::PageMessage { view, frame_url, is_main_frame, channel, payload, frame_id, .. } => match channel.as_str() {
                 "signet-crx" => self.ext_message(&shared, *view, frame_url, frame_id, *is_main_frame, payload),
                 SIZE_CHANNEL => self.ext_popup_size(*view, payload),
+                signet_extensions::scripting::RESULT_CHANNEL => self.ext_script_result(&shared, *view, frame_id, *is_main_frame, payload),
                 _ => {}
             },
             WebEvent::Created { .. } => self.ext_refresh_views(&shared),
@@ -79,6 +80,7 @@ impl Core {
     }
 
     fn ext_view_closed(&mut self, shared: &Arc<Shared>, view: ViewId) {
+        self.ext_script_view_closed(shared, view);
         let closed = shared.ctxs().remove_view(view);
         {
             let mut host = shared.host();
@@ -311,6 +313,7 @@ impl Core {
         self.ext_start_waiting(&shared);
         self.ext_after_contexts(&shared);
         self.ext_expire_wakes(&shared);
+        self.ext_script_timeouts(&shared);
         self.ext_expire_relay();
         let fx = shared.host().tick();
         self.ext_apply(fx);

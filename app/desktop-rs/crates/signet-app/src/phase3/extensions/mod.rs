@@ -21,6 +21,7 @@ mod effects;
 mod events;
 mod files;
 mod popup;
+mod scripting;
 mod shared;
 mod tabhost;
 mod ui;
@@ -84,6 +85,8 @@ pub(super) struct Runtime {
     pub command_keys: Vec<String>,
     /// Tab creations waiting for the answer to give (call id).
     pub last_url: HashMap<ViewId, String>,
+    /// `chrome.scripting` jobs waiting for the frames' reports.
+    pub scripts: scripting::Pending,
 }
 
 /// State owned by this feature (a field of `Phase3`).
@@ -120,6 +123,7 @@ pub(super) fn startup(core: &mut Core) {
         offscreen: HashMap::new(),
         command_keys: Vec::new(),
         last_url: HashMap::new(),
+        scripts: Default::default(),
     });
     let s = &core.state().settings;
     let (unpacked, pinned, order) = (s.unpacked_extensions.clone().unwrap_or_default(), s.pinned_extensions.clone().unwrap_or_default(), s.extension_order.clone().unwrap_or_default());
