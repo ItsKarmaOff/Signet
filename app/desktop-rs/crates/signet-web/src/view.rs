@@ -56,6 +56,7 @@ pub(crate) fn attach_browser(id: ViewId, browser: Browser) {
         host.notify_screen_info_changed();
         host.was_resized();
         crate::bundle::register_browser(id, browser.identifier());
+        crate::isolated::on_attached(id, &host);
     }
 }
 

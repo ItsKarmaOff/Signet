@@ -80,10 +80,16 @@ pub(crate) fn remap_event(ev: &mut crate::types::WebEvent) {
 #[derive(Clone, Debug)]
 pub struct ExtensionRequest {
     pub url: String,
-    /// Referrer of the request: empty for address bar navigations and views the app opened itself.
+    /// Referrer of the request. Informative only: a page can hide it, so it never decides anything.
     pub referrer: String,
     pub method: String,
+    /// Who really asked (see [`Initiator`]), from the frame the engine ties the request to.
+    pub initiator: Initiator,
+    /// The `Origin` request header exactly as sent (the extension alias scheme is NOT undone: a CORS answer must echo it).
+    pub origin: String,
 }
+
+pub use crate::initiator::Initiator;
 
 /// A file served for a `chrome-extension://` URL.
 #[derive(Clone, Debug)]
@@ -119,6 +125,8 @@ wrap_resource_handler! {
     struct ExtensionResource {
         response: Arc<Mutex<Option<ExtensionResponse>>>,
         offset: Arc<Mutex<usize>>,
+        initiator: Initiator,
+        origin: String,
     }
 
     impl ResourceHandler {
@@ -135,6 +143,8 @@ wrap_resource_handler! {
                 url: from_nav(&CefString::from(&r.url()).to_string()),
                 referrer: from_nav(&CefString::from(&r.referrer_url()).to_string()),
                 method: CefString::from(&r.method()).to_string(),
+                initiator: self.initiator.clone(),
+                origin: self.origin.clone(),
             });
             if std::env::var_os("SIGNET_WEB_DEBUG").is_some() {
                 eprintln!("[signet-web] extension request {:?}", req.as_ref().map(|r| r.url.as_str()));
@@ -210,13 +220,39 @@ wrap_scheme_handler_factory! {
         fn create(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _scheme_name: Option<&CefString>,
-            _request: Option<&mut Request>,
+            request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
-            Some(ExtensionResource::new(Arc::new(Mutex::new(None)), Arc::new(Mutex::new(0))))
+            let (initiator, origin) = initiator_of(frame.as_deref(), request.as_deref());
+            Some(ExtensionResource::new(Arc::new(Mutex::new(None)), Arc::new(Mutex::new(0)), initiator, origin))
         }
     }
+}
+
+/// The initiator of a request and its `Origin` header, from the frame and the request the engine hands to the factory.
+fn initiator_of(frame: Option<&Frame>, request: Option<&Request>) -> (Initiator, String) {
+    let text = |u: &CefStringUserfree| CefString::from(u).to_string();
+    let origin = request.map(|r| text(&r.header_by_name(Some(&CefString::from("Origin"))))).unwrap_or_default();
+    let (mut main_nav, mut sub_nav, mut renderer) = (false, false, false);
+    if let Some(r) = request {
+        let rt = crate::types::ResourceType::from_raw(r.resource_type().as_ref().clone() as i32);
+        main_nav = rt == crate::types::ResourceType::MainFrame;
+        sub_nav = rt == crate::types::ResourceType::SubFrame;
+        // `ui::PageTransition` core values: LINK 0, AUTO_SUBFRAME 3, MANUAL_SUBFRAME 4, FORM_SUBMIT 7 start in a page.
+        renderer = matches!((r.transition_type().as_ref().clone() as u32) & 0xff, 0 | 3 | 4 | 7);
+    }
+    let mut chain: Vec<String> = Vec::new();
+    let mut cur = frame.cloned();
+    while let Some(f) = cur {
+        chain.push(from_nav(&CefString::from(&f.url()).to_string()));
+        cur = f.parent();
+        if chain.len() >= 16 {
+            break;
+        }
+    }
+    let initiator = crate::initiator::decide(&crate::initiator::Facts { main_frame_nav: main_nav, sub_frame_nav: sub_nav, renderer_initiated: renderer, chain: &chain, origin: &from_nav(&origin) });
+    (initiator, origin)
 }
 
 pub(crate) fn register_global() {

@@ -7,6 +7,9 @@ mod cdp;
 mod client;
 mod extension;
 mod hooks;
+mod initiator;
+mod isolated;
+mod isolated_core;
 mod frame_observe;
 mod net_observe;
 mod media;
@@ -43,7 +46,8 @@ pub use runtime::{
     set_scheme_handler, set_wake_handler, shutdown, Config,
 };
 pub use cors_proxy::set_cors_exemption;
-pub use extension::{set_extension_handler, set_preference_json, ExtensionRequest, ExtensionResponse, EXTENSION_SCHEME};
+pub use extension::{from_nav, set_extension_handler, set_preference_json, ExtensionRequest, ExtensionResponse, Initiator, EXTENSION_SCHEME};
+pub use isolated::{set_isolated_enabled, set_isolated_hooks, IsolatedFrame, IsolatedMessage, IsolatedWorld};
 pub use scheme::CUSTOM_SCHEMES;
 pub use subprocess::run_subprocess;
 pub use hooks::{

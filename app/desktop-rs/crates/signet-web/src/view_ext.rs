@@ -85,6 +85,10 @@ impl WebView {
     /// with `signet_scripts::bridge::dispatch_js` / `Reply::to_js` to answer a `PageMessage`
     /// (`FrameTarget::Id(frame_id)`). Returns how many frames ran it.
     pub fn execute_js_in(&self, target: &FrameTarget, code: &str) -> usize {
+        // `/*@world:NAME*/code` runs in an isolated world instead (see the `isolated` module for the frame ids).
+        if let Some((world, rest)) = crate::isolated_core::split_route(code) {
+            return crate::isolated::run_in_world(self.id(), target, world, rest);
+        }
         let Some(b) = browser_of(self.id()) else { return 0 };
         let frames = frames_of(&b, target);
         for f in &frames {

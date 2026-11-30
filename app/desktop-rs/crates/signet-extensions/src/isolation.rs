@@ -642,3 +642,7 @@ mod web_contract {
         assert_eq!(super::web_isolated_core::split_route(&js), Some((name.as_str(), "go();")));
     }
 }
+
+#[cfg(test)]
+#[path = "../../signet-web/src/initiator.rs"]
+mod web_initiator;
