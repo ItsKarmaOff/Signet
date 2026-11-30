@@ -21,6 +21,8 @@ pub enum Inbox {
     Unpacked(Option<std::path::PathBuf>),
     /// A data call finished (cookies, browsing data) and/or events to raise.
     Data { call: Option<(u64, Result<serde_json::Value, String>)>, events: Vec<(String, Vec<serde_json::Value>)> },
+    /// A native host process, an update check or a web auth page has news (see `ops_native`).
+    Rt(signet_extensions::host::RtAnswer),
 }
 
 type Listener = Arc<dyn Fn() + Send + Sync>;

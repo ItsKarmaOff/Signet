@@ -78,6 +78,23 @@
     if (state.id !== null) ports[state.id] = entry
     return entry
   }
+  // The host answers connect() with the port id, or with the reason it failed (the port then disconnects with lastError).
+  function attach(cx, entry, answer, label) {
+    answer.then(function (r) {
+      if (!r.ok) {
+        entry.state.closed = true
+        cx.withLastError(r.error, function () { cx.dispatch(entry.onDisconnect, [entry.port]) }, label)
+        return
+      }
+      entry.state.id = r.value
+      ports[r.value] = entry
+      entry.state.queue.splice(0).forEach(function (m) { cx.bridge.call('runtime.__portPost', [r.value, m]) })
+      if (entry.state.closed) {
+        delete ports[r.value]
+        cx.bridge.call('runtime.__portClose', [r.value])
+      }
+    })
+  }
   fns['runtime.connect'] = {
     raw: function (cx, spec) {
       return function () {
@@ -92,36 +109,44 @@
           throw new TypeError(MSG.invocation('runtime.connect', registry.signatureString(cx.types, spec.parameters, null), e.message))
         }
         var entry = newPort(cx, (info && info.name) || '', undefined)
-        cx.bridge.call('runtime.connect', [target || cx.id, { name: (info && info.name) || '' }]).then(function (r) {
-          if (!r.ok) {
-            entry.state.closed = true
-            cx.withLastError(r.error, function () { cx.dispatch(entry.onDisconnect, [entry.port]) }, 'runtime.connect')
-            return
-          }
-          entry.state.id = r.value
-          ports[r.value] = entry
-          entry.state.queue.splice(0).forEach(function (m) { cx.bridge.call('runtime.__portPost', [r.value, m]) })
-          if (entry.state.closed) {
-            delete ports[r.value]
-            cx.bridge.call('runtime.__portClose', [r.value])
-          }
-        })
+        attach(cx, entry, cx.bridge.call('runtime.connect', [target || cx.id, { name: (info && info.name) || '' }]), 'runtime.connect')
+        return entry.port
+      }
+    }
+  }
+  // connectNative(application): same port, the peer is a native messaging host process.
+  fns['runtime.connectNative'] = {
+    raw: function (cx, spec) {
+      return function (application) {
+        try {
+          if (arguments.length !== 1) throw { message: MSG.noMatch }
+          registry.matchArguments(cx.types, spec.parameters, null, false, [application])
+        } catch (e) {
+          throw new TypeError(MSG.invocation('runtime.connectNative', registry.signatureString(cx.types, spec.parameters, null), e.message))
+        }
+        var entry = newPort(cx, String(application), undefined)
+        attach(cx, entry, cx.bridge.call('runtime.connectNative', [application]), 'runtime.connectNative')
         return entry.port
       }
     }
   }
   fns['runtime.getBackgroundPage'] = {
     local: function (values, cx) {
-      // MV3 Chrome has no background page; MV2 would need a window shared between browsers, which CEF cannot give.
+      // MV3 Chrome has no background page. In MV2 the background sees its own window; the other pages cannot get at it
+      // (CEF has no window shared between browsers), so they get null, which is what Chrome answers when there is none.
       if (cx.manifestVersion >= 3) throw new Error('You do not have a background page.')
-      return null
+      return cx.kind === 'worker' ? root : null
     }
   }
-  fns['runtime.requestUpdateCheck'] = { local: function () { throw new Error('Autoupdate is not enabled.') } }
+  // The version of the browser engine, as sent to the Web Store.
+  fns['runtime.getVersion'] = { sync: function (v, cx) { return String(cx.config.browserVersion || '') } }
   fns['runtime.restart'] = { sync: function () { throw new Error('Function available only for ChromeOS kiosk mode.') } }
   fns['runtime.restartAfterDelay'] = fns['runtime.restart']
   fns['runtime.getManifest'] = { sync: function (v, cx) { return cx.clone(cx.manifest) } }
   fns['runtime.getURL'] = { sync: function (v, cx) { return 'chrome-extension://' + cx.id + '/' + String(v[0] || '').replace(/^\/+/, '') } }
+
+  // identity.getRedirectURL(path): where a web auth flow ends. Runs in the page, the host does the same sum.
+  fns['identity.getRedirectURL'] = { sync: function (v, cx) { return 'https://' + cx.id + '.chromiumapp.org/' + String(v[0] || '').replace(/^\/+/, '') } }
 
   registry.namespaces.runtime = {
     install: function (ns, cx) {
@@ -167,6 +192,7 @@
     } }
     registry.hostEvents['runtime.onMessage'] = messageHandler('runtime.onMessage')
     registry.hostEvents['runtime.onMessageExternal'] = messageHandler('runtime.onMessageExternal')
+    registry.hostEvents['runtime.onUserScriptMessage'] = messageHandler('runtime.onUserScriptMessage')
     // runtime.onConnect and onConnectExternal: the port is accepted by the first context that has a listener.
     function connectHandler(eventName) { return function (args) {
       var onConnect = cx.ensureEvent(eventName)
@@ -182,6 +208,7 @@
     } }
     registry.hostEvents['runtime.onConnect'] = connectHandler('runtime.onConnect')
     registry.hostEvents['runtime.onConnectExternal'] = connectHandler('runtime.onConnectExternal')
+    registry.hostEvents['runtime.onUserScriptConnect'] = connectHandler('runtime.onUserScriptConnect')
     registry.hostEventMatchers.push({
       re: /^port\.(onMessage|onDisconnect|accepted):(\d+)$/,
       fn: function (m, args, cxx) {
@@ -256,11 +283,27 @@
   })
 
   // ---- extension (extension_custom_bindings.js, MV2) ----
+  // Views: a page can only see its own window (CEF gives no access to the windows of other documents), so getViews
+  // lists the calling window when it matches the filter, and getBackgroundPage answers for the background itself.
+  function ownViewType(cx) {
+    if (cx.kind === 'worker') return 'BACKGROUND'
+    var popup = cx.config.popupPath
+    return popup && root.location && root.location.pathname.replace(/^\//, '') === popup ? 'POPUP' : 'TAB'
+  }
   fns['extension.getURL'] = fns['runtime.getURL']
-  fns['extension.getBackgroundPage'] = { sync: function () { return null } }
-  fns['extension.getViews'] = { sync: function () { return [] } }
-  fns['extension.isAllowedIncognitoAccess'] = { local: function () { return false } }
-  fns['extension.isAllowedFileSchemeAccess'] = { local: function () { return true } }
+  fns['extension.getBackgroundPage'] = { sync: function (v, cx) { return cx.kind === 'worker' && cx.manifestVersion < 3 ? root : null } }
+  fns['extension.getViews'] = {
+    sync: function (v, cx) {
+      if (cx.kind === 'content') return []
+      var f = v[0] || {}
+      if (f.type && String(f.type).toUpperCase() !== ownViewType(cx)) return []
+      if (typeof f.windowId === 'number' && f.windowId !== -1 && ownViewType(cx) === 'BACKGROUND') return []
+      return [root]
+    }
+  }
+  fns['extension.getExtensionTabs'] = { sync: function (v, cx) { return cx.kind !== 'content' && ownViewType(cx) === 'TAB' ? [root] : [] } }
+  fns['extension.sendRequest'] = { sync: function () { throw new Error('extension.sendRequest is deprecated. Please use runtime.sendMessage instead.') } }
+  fns['extension.setUpdateUrlData'] = { local: function () { return undefined } }
   registry.namespaces.extension = {
     install: function (ns, cx) {
       if (cx.memberAvailable('extension', 'properties', 'lastError')) lastErrorProperty(ns, cx)
@@ -274,10 +317,8 @@
     return { messages: data.messages || {}, locale: String(data.locale || 'en').replace('_', '-') }
   }
   var RTL = /^(ar|fa|he|iw|ur|ps|sd|ug|yi|dv|ckb)(-|$)/i
-  fns['i18n.getUILanguage'] = { sync: function (v, cx) { return i18nData(cx).locale } }
-  fns['i18n.getAcceptLanguages'] = { local: function (v, cx) { var l = i18nData(cx).locale; return [l, l.split('-')[0]] } }
-  // No language detector in the page: same answer as before the binder (nothing detected).
-  fns['i18n.detectLanguage'] = { local: function () { return { isReliable: false, languages: [] } } }
+  // The language of the browser interface; getAcceptLanguages and detectLanguage are answered by the host.
+  fns['i18n.getUILanguage'] = { sync: function (v, cx) { return String(cx.config.uiLanguage || i18nData(cx).locale).replace('_', '-') } }
   fns['i18n.getMessage'] = {
     sync: function (v, cx) {
       var d = i18nData(cx)

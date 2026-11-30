@@ -145,7 +145,17 @@ fn alt_ok(alt: &Value, parent: Option<&Vec<Value>>, ns: &str, env: &Env, depth: 
     }
     if contexts.is_none() {
         if let Some(p) = parent {
-            if !p.iter().any(|a| alt_ok(a, None, ns, env, depth).is_ok()) {
+            // A member with a feature of its own (`noParent`) takes the contexts of the namespace but not its permission.
+            let inherited = |a: &Value| {
+                let mut a = a.clone();
+                if flag("noParent") {
+                    if let Some(o) = a.as_object_mut() {
+                        o.remove("deps");
+                    }
+                }
+                alt_ok(&a, None, ns, env, depth).is_ok()
+            };
+            if !p.iter().any(inherited) {
                 return Err(Denied::Unavailable);
             }
         }
@@ -186,7 +196,7 @@ pub fn namespace_available(name: &str, env: &Env, depth: u8) -> bool {
     }
     ["functions", "events", "properties"].iter().any(|t| {
         spec.get(*t).and_then(|m| m.as_object()).is_some_and(|m| {
-            m.values().any(|v| member_alts(v).is_some_and(|alts| alts.iter().any(|a| a.get("contexts").is_some() && alt_ok(a, None, name, env, depth).is_ok())))
+            m.values().any(|v| member_alts(v).is_some_and(|alts| alts.iter().any(|a| (a.get("contexts").is_some() || a.get("noParent").and_then(|b| b.as_bool()) == Some(true)) && alt_ok(a, own, name, env, depth).is_ok())))
         })
     })
 }

@@ -121,6 +121,9 @@ impl Core {
                 if let Some(c) = ctx {
                     let js = if c.kind == Kind::Content { hub_js(&c.ext, &name, &args) } else { ctx_js(&name, &args) };
                     self.ext_run_in(c.view, &c.frame, &js);
+                } else {
+                    // A web page frame of an `externally_connectable` extension.
+                    self.ext_web_event_to(&context_id, &name, &args);
                 }
             }
             Effect::LoadExtension { id, dir, manifest, background } => self.ext_load(&shared, id, dir, manifest, background),
@@ -236,6 +239,7 @@ impl Core {
                 self.open_tab(&url, OpenOptions { activate: true, after_tab_id: None, opener_id: None });
             }
             Effect::Web(w) => return self.ext_web_effect(&shared, w),
+            Effect::Rt(op) => return self.ext_rt_op(&shared, op),
             Effect::Log(s) => self.log(s),
         }
         vec![]

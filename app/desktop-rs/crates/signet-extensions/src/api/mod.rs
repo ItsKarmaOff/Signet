@@ -35,6 +35,9 @@ mod data;
 mod dnr;
 mod font_settings;
 mod idle;
+mod extension;
+mod i18n;
+mod identity;
 mod internal;
 mod management;
 mod menus;
@@ -141,7 +144,9 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &offscreen::Offscreen,
         &storage::Storage,
         &runtime::Runtime,
-        &management::I18n,
+        &i18n::I18n,
+        &identity::Identity,
+        &extension::Extension,
         &management::Management,
         &internal::Internal,
         &settings::Settings,
@@ -251,7 +256,8 @@ fn check_path(host: &ExtensionHost, unpacked: bool, ctx: &ApiContext, manifest: 
         platform: host.platform_name(),
         manifest,
         permissions: &access.permissions,
-        worker: ctx.kind == crate::context_kind::ContextKind::Worker,
+        // Only an MV3 background is a service worker; an MV2 one is a page.
+        worker: ctx.kind == crate::context_kind::ContextKind::Worker && manifest.get("manifest_version").and_then(|v| v.as_u64()).unwrap_or(2) >= 3,
         unpacked,
         page_url: &ctx.url,
         delegated: &delegated,
@@ -321,7 +327,7 @@ mod tests {
 
     /// What the page binder answers on its own (custom bindings, `fns['ns.member']`), without asking the host.
     fn client_side() -> HashSet<String> {
-        let re = regex::Regex::new(r"fns\['([A-Za-z.]+)'\]").expect("regex");
+        let re = regex::Regex::new(r"fns\['([A-Za-z0-9.]+)'\]").expect("regex");
         ["assets/api-custom-bindings.js", "assets/api-os-bindings.js"]
             .iter()
             .flat_map(|f| {

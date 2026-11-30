@@ -198,10 +198,12 @@ test('i18n predefined messages', () => {
   assert.strictEqual(rtl.i18n.getMessage('@@bidi_start_edge'), 'right')
 })
 
-test('i18n.getUILanguage and getAcceptLanguages', async () => {
-  const { chrome } = bind({}, { config: { messages: MESSAGES } })
-  assert.strictEqual(chrome.i18n.getUILanguage(), 'en-US')
-  assert.deepStrictEqual(await chrome.i18n.getAcceptLanguages(), ['en-US', 'en'])
+test('i18n.getUILanguage is the browser language, getAcceptLanguages and detectLanguage ask the host', async () => {
+  const { chrome, bridge } = bind({}, { config: { messages: MESSAGES, uiLanguage: 'fr-FR' }, responders: { 'i18n.getAcceptLanguages': () => ['fr-FR', 'fr'] } })
+  assert.strictEqual(chrome.i18n.getUILanguage(), 'fr-FR')
+  assert.deepStrictEqual(await chrome.i18n.getAcceptLanguages(), ['fr-FR', 'fr'])
+  chrome.i18n.detectLanguage('bonjour', () => {})
+  assert.ok(bridge.calls.some((c) => c.method === 'i18n.detectLanguage' && c.args[0] === 'bonjour'))
   assert.throws(() => chrome.i18n.getMessage(), /No matching signature/)
   assert.throws(() => chrome.i18n.getMessage(5), /Invalid type: expected string, found integer/)
 })
@@ -289,12 +291,26 @@ test('proxy.settings.set validates the value against ProxyConfig', async () => {
 
 // ---- extension (MV2) ----
 test('chrome.extension in MV2: getURL, lastError, inIncognitoContext, views', async () => {
-  const { chrome } = bind({ manifest_version: 2 }, { config: { context: { kind: 'page' } } })
+  const { chrome, bridge } = bind({ manifest_version: 2 }, { config: { context: { kind: 'page' } }, responders: { 'extension.isAllowedIncognitoAccess': () => false } })
   assert.strictEqual(chrome.extension.getURL('a.html'), `chrome-extension://${ID}/a.html`)
   assert.strictEqual(chrome.extension.inIncognitoContext, false)
-  assert.deepStrictEqual(chrome.extension.getViews(), [])
+  // A page can only list its own window (CEF has no window shared between documents).
+  assert.deepStrictEqual(chrome.extension.getViews(), [globalThis])
+  assert.deepStrictEqual(chrome.extension.getViews({ type: 'popup' }), [])
+  assert.deepStrictEqual(chrome.extension.getViews({ type: 'tab' }), [globalThis])
   assert.strictEqual(chrome.extension.getBackgroundPage(), null)
+  assert.throws(() => chrome.extension.sendRequest({ q: 1 }), /extension\.sendRequest is deprecated\. Please use runtime\.sendMessage instead\./)
+  const bg = bind({ manifest_version: 2 }, { config: { context: { kind: 'worker' } } }).chrome
+  assert.strictEqual(bg.extension.getBackgroundPage(), globalThis)
+  assert.deepStrictEqual(bg.extension.getViews(), [globalThis])
+  assert.deepStrictEqual(bg.extension.getViews({ type: 'tab' }), [])
+  assert.strictEqual(await bg.runtime.getBackgroundPage(), globalThis)
+  assert.strictEqual(bind({}, { config: { browserVersion: '156.0.1' } }).chrome.runtime.getVersion(), '156.0.1')
+  assert.strictEqual(bind({}).chrome.identity === undefined, true, 'identity needs its permission')
+  assert.strictEqual(bind({ permissions: ['identity'] }).chrome.identity.getRedirectURL('/cb/x'), `https://${ID}.chromiumapp.org/cb/x`)
+  assert.strictEqual(bind({ permissions: ['identity'] }).chrome.identity.getRedirectURL(), `https://${ID}.chromiumapp.org/`)
   assert.strictEqual(await chrome.extension.isAllowedIncognitoAccess(), false)
+  assert.ok(bridge.names().includes('extension.isAllowedIncognitoAccess'), 'the host answers the access questions')
   assert.strictEqual(chrome.extension.lastError, undefined)
 })
 

@@ -767,7 +767,9 @@ class Features:
                 alt['matches'] = d['matches']
             if d.get('developer_mode_only'):
                 alt['developerMode'] = True
-            if d.get('noparent'):
+            # `"dependencies": []` makes a member feature stand alone: the namespace's own requirements do not apply to it
+            # (`management.getSelf` needs no `management` permission).
+            if d.get('noparent') or (name != name.split('.')[0] and not ctxs and d.get('dependencies') == []):
                 alt['noParent'] = True
             out.append(alt)
         self._memo[name] = out

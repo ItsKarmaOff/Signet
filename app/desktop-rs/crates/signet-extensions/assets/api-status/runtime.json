@@ -1,32 +1,32 @@
 {
   "status": "partial",
-  "notes": "Messaging to other extensions, native messaging, getBackgroundPage and most lifecycle events are missing.",
+  "notes": "Everything but getPackageDirectoryEntry (CEF has no DOMFileSystem), the restart calls (ChromeOS kiosk only, they throw like Chrome elsewhere) and the events that need an OS or a store push: onConnectNative, onSuspend, onSuspendCanceled, onUpdateAvailable, onRestartRequired and onBrowserUpdateAvailable never fire.",
   "members": {
-    "onMessageExternal": {
-      "status": "stub"
-    },
-    "onConnectExternal": {
-      "status": "stub"
-    },
-    "onUserScriptMessage": {
-      "status": "stub"
-    },
-    "onUserScriptConnect": {
-      "status": "stub"
-    },
-    "connectNative": {
-      "status": "stub",
-      "notes": ""
-    },
     "getPackageDirectoryEntry": {
       "status": "stub",
       "notes": ""
     },
-    "getVersion": {
+    "onConnectNative": {
       "status": "stub",
       "notes": ""
     },
-    "sendNativeMessage": {
+    "onSuspend": {
+      "status": "stub",
+      "notes": ""
+    },
+    "onSuspendCanceled": {
+      "status": "stub",
+      "notes": ""
+    },
+    "onUpdateAvailable": {
+      "status": "stub",
+      "notes": ""
+    },
+    "onRestartRequired": {
+      "status": "stub",
+      "notes": ""
+    },
+    "onBrowserUpdateAvailable": {
       "status": "stub",
       "notes": ""
     }

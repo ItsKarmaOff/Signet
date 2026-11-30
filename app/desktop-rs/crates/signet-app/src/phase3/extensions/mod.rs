@@ -28,6 +28,9 @@ mod popup;
 mod scripting;
 mod shared;
 mod tabhost;
+mod ops_auth_window;
+mod ops_external;
+mod ops_native;
 mod ui;
 mod webapis;
 mod wire;
@@ -91,6 +94,8 @@ pub struct State {
     /// Downloads held until `onDeterminingFilename` listeners answered (by engine id), and the ones released.
     pub(super) dl_wait: HashMap<u32, signet_web::DownloadRequest>,
     pub(super) dl_passed: std::collections::HashSet<u32>,
+    /// Native messaging hosts, web auth pages and web page connections (`ops_*.rs`).
+    pub(super) rt_ops: ops_native::RtOps,
 }
 
 impl State {
@@ -106,11 +111,14 @@ pub(super) fn startup(core: &mut Core) {
     cfg.locale = if core.locale() == signet_core::i18n::Locale::Fr { "fr-FR".into() } else { "en-US".into() };
     let keys = core.key_table.clone();
     cfg.signet_keys = Arc::new(move || keys.lock().map(|t| t.iter().filter(|(_, v)| !v.starts_with("ext:")).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default());
+    cfg.accept_languages = Arc::new(ops_native::accept_languages);
     let mut host = ExtensionHost::new(cfg);
     host.set_os_backend(os::backend());
     let shared = Arc::new(Shared::new(host));
     wire::install(&shared);
     isolation::install(&shared, &core.data_dir);
+    ops_auth_window::install(&shared);
+    ops_external::install(&shared);
     core.phase3.extensions.rt = Some(Runtime {
         shared: shared.clone(),
         bg: HashMap::new(),

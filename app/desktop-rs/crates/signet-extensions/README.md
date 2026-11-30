@@ -360,12 +360,11 @@ knows nothing about (first run, old installer) behaves as before.
 **Events** the host raises on its own: `runtime.onInstalled` for unpacked add (`install`) and reload (`update`),
 `runtime.onExtensionLoaded` (`startup`, `install`, `update`, `reload`, `enable`) and `runtime.onEnabled`.
 **Messaging**: `runtime.sendMessage(otherId)` and `connect(otherId)` reach the other extension's `onMessageExternal` and
-`onConnectExternal` when it is loaded and its `externally_connectable.ids` (if declared) allow the caller (web pages are not
-supported yet); the sender carries the full `tabs.Tab`, `origin` (the page origin for content scripts), `documentId` and
+`onConnectExternal` when it is loaded and its `externally_connectable.ids` (if declared) allow the caller (web pages: see below); the sender carries the full `tabs.Tab`, `origin` (the page origin for content scripts), `documentId` and
 `documentLifecycle`; messages posted on a port before the peer accepted are kept; a port nobody accepts disconnects with
 `runtime.lastError`. `runtime.getContexts` reports `POPUP` for the popup and `TAB` with `tabId` for pages in a tab.
 
-Known gaps of this layer: no `externally_connectable` for web pages, a sleeping worker is not started for an external message,
+Known gaps of this layer: a sleeping worker is not started for an external message,
 offscreen pages are gated as `offscreen_extension` by the host but the page script still builds the full `chrome` object (the
 app does not tell the script it is an offscreen document yet), `side_panel` pages are `Tab` pages for the gate, and
 `chrome.userScripts` is always available (the host answers the delegated check with `true`).
@@ -495,3 +494,33 @@ to that trait, so their behaviour is tested with a fake. Without a backend (`Nul
   `tts.onEvent` back to it.
 - Notifications: `notifications.rs` is the model; `signet-app/.../os/notify.rs` shows them with `notify-rust` and reports
   clicks, buttons and closures with `notification_clicked|action|closed|permission`.
+
+### 9.1 Runtime, native messaging, management, identity (WP3)
+
+- **State** lives in `host::rtstate::RtState` (`host.rt`); what only the app can do is `Effect::Rt(RtOp)` (native host
+  processes, the store update check, the web auth page) and the answers come back as `ExtensionHost::rt_answer(RtAnswer)`.
+  The app side is `signet-app/src/phase3/extensions/ops_native.rs`, `ops_auth_window.rs` and `ops_external.rs`.
+- **Native messaging** (`src/native_messaging`): `manifest` finds `<name>.json` in Signet's own folder, then in the Chrome and
+  Chromium locations of the OS (macOS `~/Library/Application Support/{Google/Chrome,Chromium}/NativeMessagingHosts` and
+  `/Library/...`, Linux `~/.config/{google-chrome,chromium}/NativeMessagingHosts`, `/etc/opt/chrome/native-messaging-hosts`,
+  `/etc/chromium/native-messaging-hosts`, Windows `HKCU` then `HKLM` `Software\{Google\Chrome,Chromium}\NativeMessagingHosts\<name>`
+  through `reg query`), checks the name, `type: stdio`, an absolute `path` and `allowed_origins`; `frame` is the 4 byte
+  native endian length prefix (1 MB limit from the host); `process` starts the host with the extension origin as argument,
+  closes stdin when the port closes and kills it after 2 seconds. The port is a normal `Messaging` port whose peer is the pseudo
+  context `native:<port>`. Errors are Chrome's texts. `onConnectNative` never fires (no inbound channel).
+- **Web pages** (`host::external`): `externally_connectable.matches` (broad patterns are refused like Chrome: no `<all_urls>`,
+  no whole TLD) decides which frames get `chrome.runtime.sendMessage(id, ...)` and `connect(id, ...)` (`assets/web-page-runtime.js`,
+  a bundle part). Every call is checked against the address of the frame the browser saw; only those two calls and the port
+  calls are reachable. A page is a `Kind::WebPage` context (no extension id in its `MessageSender`), its events travel to the frame
+  through `web:<view>:<frame>` context ids.
+- **Management**: full `ExtensionInfo`, events, warnings with Chrome's sentences; no apps (`launchApp`... answer "is not an App").
+  `uninstall` of another extension always asks; `uninstallSelf` asks only with `showConfirmDialog`. Shared modules are hidden.
+- **Shared modules** (`host::shared_modules`): `import` modules are installed from the store before the importer; their files
+  are copied into the importer's folder (its own files win, a marker lists the copies); `onInstalled` `shared_module_update`.
+  Unpacked importers are never written to.
+- **Identity**: `launchWebAuthFlow` opens a tab (interactive) or a hidden view and ends on `https://<id>.chromiumapp.org/...`
+  (blocked before it is sent); token calls answer as Chrome does with nobody signed in.
+- **Runtime** details: `setUninstallURL` is kept in `extension-uninstall-urls.json` and opened on uninstall, `requestUpdateCheck`
+  asks the store (`throttled` within 5 minutes), `reload` works for store extensions too, `onInstalled` `chrome_update` and
+  `onExtensionLoaded` `browser_update` when the engine version changed, `getContexts` knows `POPUP`, `TAB`, `SIDE_PANEL`,
+  `BACKGROUND`, `OFFSCREEN_DOCUMENT`. `i18n.detectLanguage` uses `whatlang`, `getAcceptLanguages` the site languages setting.
