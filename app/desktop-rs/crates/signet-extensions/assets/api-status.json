@@ -52,8 +52,8 @@
 "system.memory":{"members":{},"status":"stub"},
 "system.storage":{"members":{},"status":"stub"},
 "tabCapture":{"members":{},"status":"stub"},
-"tabGroups":{"members":{},"status":"stub"},
-"tabs":{"members":{"connect":{"status":"stub"},"discard":{"status":"stub"},"executeScript":{"status":"stub"},"getAllInWindow":{"status":"stub"},"getSelected":{"status":"stub"},"getZoom":{"status":"stub"},"getZoomSettings":{"status":"stub"},"group":{"status":"stub"},"move":{"status":"stub"},"onAttached":{"status":"stub"},"onDetached":{"status":"stub"},"onHighlighted":{"status":"stub"},"onMoved":{"status":"stub"},"onReplaced":{"status":"stub"},"onZoomChange":{"status":"stub"},"sendRequest":{"status":"stub"},"setZoom":{"status":"stub"},"setZoomSettings":{"status":"stub"},"ungroup":{"status":"stub"}},"status":"partial"},
+"tabGroups":{"members":{},"status":"implemented"},
+"tabs":{"members":{"executeScript":{"status":"stub"},"group":{"status":"partial"},"highlight":{"status":"partial"},"move":{"status":"partial"},"onAttached":{"status":"stub"},"onDetached":{"status":"stub"},"onReplaced":{"status":"stub"},"sendRequest":{"status":"stub"},"setZoomSettings":{"status":"partial"}},"status":"partial"},
 "topSites":{"members":{},"status":"implemented"},
 "tts":{"members":{},"status":"stub"},
 "ttsEngine":{"members":{},"status":"stub"},
@@ -62,5 +62,5 @@
 "webAuthenticationProxy":{"members":{},"status":"stub"},
 "webNavigation":{"members":{},"status":"implemented"},
 "webRequest":{"members":{},"status":"implemented"},
-"windows":{"members":{"create":{"status":"stub"},"onBoundsChanged":{"status":"stub"},"onCreated":{"status":"stub"},"onFocusChanged":{"status":"stub"},"onRemoved":{"status":"stub"},"remove":{"status":"stub"},"update":{"status":"stub"}},"status":"partial"}
+"windows":{"members":{"create":{"status":"partial"},"onCreated":{"status":"partial"},"update":{"status":"partial"}},"status":"partial"}
 }

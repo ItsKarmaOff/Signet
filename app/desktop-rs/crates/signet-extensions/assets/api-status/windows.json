@@ -1,34 +1,18 @@
 {
   "status": "partial",
-  "notes": "One synthetic window.",
+  "notes": "The main window; private windows are not visible to extensions.",
   "members": {
     "create": {
-      "status": "stub",
-      "notes": "One synthetic window."
+      "status": "partial",
+      "notes": "Signet has one main window: the URLs open as tabs in it and the main window is returned. incognito opens a private window and returns nothing, like Chrome for an extension not allowed in incognito."
     },
     "update": {
-      "status": "stub",
-      "notes": "One synthetic window."
-    },
-    "remove": {
-      "status": "stub",
-      "notes": "One synthetic window."
+      "status": "partial",
+      "notes": "state, focused, width and height apply; left and top do not (no window move command)."
     },
     "onCreated": {
-      "status": "stub",
-      "notes": "One synthetic window."
-    },
-    "onRemoved": {
-      "status": "stub",
-      "notes": "One synthetic window."
-    },
-    "onFocusChanged": {
-      "status": "stub",
-      "notes": "One synthetic window."
-    },
-    "onBoundsChanged": {
-      "status": "stub",
-      "notes": "One synthetic window."
+      "status": "partial",
+      "notes": "Fires when the main window opens again."
     }
   }
 }

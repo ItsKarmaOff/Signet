@@ -3,19 +3,17 @@
 //! The host emits `Effect::Browser { call_id, extension_id, op }`; the app carries it out (maybe later, when the engine is
 //! asynchronous) and answers with `ExtensionHost::browser_done(call_id, result)`.
 
+use super::tab_ops::{GroupOp, TabOp, WindowOp};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrowserOp {
-    /// `tabs.create`. A relative `url` is already resolved against the extension.
-    CreateTab { url: Option<String>, active: bool, pinned: bool },
-    /// `tabs.update`; `tab_id` None is the active tab.
-    UpdateTab { tab_id: Option<i64>, url: Option<String>, muted: Option<bool>, pinned: Option<bool>, active: Option<bool> },
-    RemoveTabs { ids: Vec<i64> },
-    ReloadTab { tab_id: Option<i64>, bypass_cache: bool },
-    DuplicateTab { tab_id: Option<i64> },
-    GoBack { tab_id: Option<i64> },
-    GoForward { tab_id: Option<i64> },
+    /// A tab operation (`tabs.create`, `move`, `group`, zoom...). See `api::tab_ops`.
+    Tab(TabOp),
+    /// A window operation of `chrome.windows`.
+    Window(WindowOp),
+    /// A tab group operation of `chrome.tabGroups`.
+    Group(GroupOp),
     /// `tabs.captureVisibleTab`: answered with a data URL.
     CaptureVisibleTab { tab_id: i64, format: String, quality: i64 },
     /// `tabs.detectLanguage`: answered with the raw `<html lang>` text, the host turns it into a language code.
@@ -26,10 +24,12 @@ pub enum BrowserOp {
 }
 
 /// How the host turns the app's answer into the call's reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pending {
     /// The value is the reply.
     Plain,
     /// The value is the page's raw language, the reply is the primary language code (`en`, `und`).
     Language,
+    /// The value holds Chrome tab objects (one, a list, or a window with `tabs`): the reply hides what extension `.0` may not see.
+    Scrub(String),
 }

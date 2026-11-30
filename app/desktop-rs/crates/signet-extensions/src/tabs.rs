@@ -33,12 +33,111 @@ pub struct TabInfo {
     pub discarded: bool,
     pub width: i64,
     pub height: i64,
-    /// Chrome tab group id (-1 = none); Signet folders are not tab groups.
+    /// Chrome tab group id (-1 = none): the id the app gives to a Signet day tab group.
     pub group_id: i64,
     pub opener_tab_id: Option<i64>,
+    /// May the browser put the tab to sleep by itself (`tabs.update({ autoDiscardable })`).
+    pub auto_discardable: bool,
+    /// Address the tab is navigating to, while it is not committed yet.
+    pub pending_url: Option<String>,
+    /// Last time the tab was active, ms since the epoch.
+    pub last_accessed: Option<f64>,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// Page zoom factor (1.0 = 100 percent); None for pages that cannot zoom.
+    pub zoom: Option<f64>,
+    pub zoom_settings: ZoomSettings,
+}
+
+/// `tabs.ZoomSettings` of a tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZoomSettings {
+    /// `automatic`, `manual` or `disabled`.
+    pub mode: String,
+    /// `per-origin` or `per-tab`.
+    pub scope: String,
+    pub default_zoom_factor: f64,
+}
+
+impl Default for ZoomSettings {
+    fn default() -> Self {
+        ZoomSettings { mode: "automatic".into(), scope: "per-origin".into(), default_zoom_factor: 1.0 }
+    }
+}
+
+impl ZoomSettings {
+    pub fn to_json(&self) -> Value {
+        json!({ "mode": self.mode, "scope": self.scope, "defaultZoomFactor": self.default_zoom_factor })
+    }
+}
+
+/// A browser window as `windows.Window` shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowInfo {
+    pub id: i64,
+    pub focused: bool,
+    pub incognito: bool,
+    /// `normal`, `popup`, `panel`, `app` or `devtools`.
+    pub kind: String,
+    /// `normal`, `minimized`, `maximized` or `fullscreen`.
+    pub state: String,
+    pub always_on_top: bool,
+    pub left: Option<i64>,
+    pub top: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+
+impl WindowInfo {
+    /// The only window of a host that does not describe its windows.
+    pub fn main(id: i64) -> Self {
+        WindowInfo { id, focused: true, incognito: false, kind: "normal".into(), state: "normal".into(), always_on_top: false, left: None, top: None, width: None, height: None }
+    }
+
+    /// The window in Chrome's shape; `tabs` is added when the caller asked to populate it.
+    pub fn to_json(&self, tabs: Option<Vec<Value>>) -> Value {
+        let mut w = json!({ "id": self.id, "focused": self.focused, "incognito": self.incognito, "type": self.kind, "state": self.state, "alwaysOnTop": self.always_on_top });
+        for (k, v) in [("left", self.left), ("top", self.top), ("width", self.width), ("height", self.height)] {
+            if let Some(v) = v {
+                w[k] = json!(v);
+            }
+        }
+        if let Some(t) = tabs {
+            w["tabs"] = Value::Array(t);
+        }
+        w
+    }
+}
+
+/// A tab group as `tabGroups.TabGroup` shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupInfo {
+    pub id: i64,
+    pub window_id: i64,
+    pub title: String,
+    /// One of the nine `tabGroups.Color` names.
+    pub color: String,
+    pub collapsed: bool,
+}
+
+impl GroupInfo {
+    pub fn to_json(&self) -> Value {
+        json!({ "id": self.id, "windowId": self.window_id, "title": self.title, "color": self.color, "collapsed": self.collapsed, "shared": false })
+    }
 }
 
 impl TabInfo {
+    /// `tabs.TabStatus`: a sleeping tab is `unloaded`.
+    pub fn status(&self) -> &'static str {
+        if self.discarded {
+            "unloaded"
+        } else if self.loading {
+            "loading"
+        } else {
+            "complete"
+        }
+    }
+
     /// The tab in Chrome's `tabs.Tab` shape. `url`, `title` and `favIconUrl` need the `tabs` permission (or a host
     /// permission for the tab's URL): pass `sensitive = false` to leave them out.
     pub fn to_chrome_tab(&self, sensitive: bool) -> Value {
@@ -46,15 +145,21 @@ impl TabInfo {
             "id": self.id, "index": self.index, "windowId": self.window_id, "groupId": self.group_id,
             "active": self.active, "pinned": self.pinned, "highlighted": self.highlighted || self.active,
             "incognito": self.incognito, "audible": self.audible, "discarded": self.discarded,
-            "autoDiscardable": true, "selected": self.active, "width": self.width, "height": self.height,
-            "status": if self.loading { "loading" } else { "complete" },
+            "autoDiscardable": self.auto_discardable, "frozen": false, "selected": self.active, "width": self.width, "height": self.height,
+            "status": self.status(),
             "mutedInfo": if self.muted { json!({ "muted": true, "reason": "user" }) } else { json!({ "muted": false }) },
         });
+        if let Some(a) = self.last_accessed {
+            t["lastAccessed"] = json!(a);
+        }
         if sensitive {
             t["url"] = json!(self.url);
             t["title"] = json!(self.title);
             if let Some(f) = &self.fav_icon_url {
                 t["favIconUrl"] = json!(f);
+            }
+            if let Some(p) = self.pending_url.as_ref().filter(|_| self.loading) {
+                t["pendingUrl"] = json!(p);
             }
         }
         if let Some(o) = self.opener_tab_id {
@@ -76,6 +181,14 @@ pub trait TabHost: Send + Sync {
     fn activate_at(&self, index: i64, window_id: Option<i64>) -> Option<Value>;
     /// Ids of every tab, in the bar's order (for `tabs.query`).
     fn all_tab_ids(&self) -> Vec<i64> {
+        vec![]
+    }
+    /// Every window, in the order they were opened. A host that does not describe its windows has the one of the active tab.
+    fn windows(&self) -> Vec<WindowInfo> {
+        vec![WindowInfo::main(self.active_tab(None).map(|t| t.window_id).unwrap_or(1))]
+    }
+    /// Every tab group.
+    fn groups(&self) -> Vec<GroupInfo> {
         vec![]
     }
     /// Text of a file of the extension.
