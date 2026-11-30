@@ -22,16 +22,39 @@ pub struct Msg {
 
 pub fn parse_message(payload: &str) -> Option<Msg> {
     let v: Value = serde_json::from_str(payload).ok()?;
-    Some(Msg { id: v.get("id")?.as_str()?.to_string(), method: v.get("method")?.as_str()?.to_string(), args: v.get("args").cloned().unwrap_or_else(|| json!([])) })
+    let msg = Msg { id: v.get("id")?.as_str()?.to_string(), method: v.get("method")?.as_str()?.to_string(), args: v.get("args").cloned().unwrap_or_else(|| json!([])) };
+    // A call that would navigate a tab to a `javascript:` URL never reaches the host: it becomes a call the host cannot
+    // serve, so the extension gets an error back (the entry points should also use `isolation::screen_call` for Chrome's text).
+    if let Err(why) = signet_extensions::isolation::screen_call(&msg.method, &msg.args) {
+        return Some(Msg { id: msg.id, method: REFUSED_METHOD.into(), args: json!([why]) });
+    }
+    Some(msg)
 }
 
-/// Unwraps the envelope content scripts use (`__ext`, extension id, context id, method, args), see `content_wrapper`.
+/// What a refused call is turned into (see [`parse_message`]).
+pub const REFUSED_METHOD: &str = "runtime.__refused";
+
+/// What an isolated world's envelope says (see `signet_extensions::isolation::envelope`).
+#[allow(dead_code)]
+pub struct Enveloped {
+    pub ext: String,
+    pub ctx_id: String,
+    pub msg: Msg,
+    /// The world the call really came from.
+    pub kind: signet_extensions::context_kind::ContextKind,
+}
+
+/// Opens the envelope the app puts around a call from an isolated world: the extension, the context id, the world kind and
+/// the call. `None` when the message is not an envelope, was not made by the app (a page posted it: no secret key) or the
+/// world may not call that method.
+pub fn unwrap_content_ex(msg: &Msg) -> Option<Enveloped> {
+    let o = signet_extensions::isolation::open_envelope(&msg.method, &msg.args)?;
+    Some(Enveloped { ext: o.ext, ctx_id: o.ctx_id, msg: Msg { id: msg.id.clone(), method: o.method, args: o.args }, kind: o.kind })
+}
+
+/// Same as [`unwrap_content_ex`] without the kind.
 pub fn unwrap_content(msg: &Msg) -> Option<(String, String, Msg)> {
-    if msg.method != "__ext" {
-        return None;
-    }
-    let a = msg.args.as_array()?;
-    Some((a.first()?.as_str()?.to_string(), a.get(1)?.as_str()?.to_string(), Msg { id: msg.id.clone(), method: a.get(2)?.as_str()?.to_string(), args: a.get(3).cloned().unwrap_or_else(|| json!([])) }))
+    unwrap_content_ex(msg).map(|e| (e.ext, e.ctx_id, e.msg))
 }
 
 /// The extension id of a `chrome-extension://<id>/...` URL.
@@ -75,8 +98,14 @@ pub fn dispatch(channel: &str, json: &str) -> String {
     format!("try{{window.__signetCrxDispatch({},{})}}catch(e){{}};", js_str(channel), js_str(json))
 }
 
+/// The answer to a call. Calls from an isolated world carry an id `@<world>|<n>` (see `world_prelude`): the reply goes to
+/// that world, never to the page's own.
 pub fn reply_js(msg_id: &str, result: &CrxResult) -> String {
-    dispatch("signet-crx-reply", &json!({ "id": msg_id, "result": result.to_json() }).to_string())
+    let js = dispatch("signet-crx-reply", &json!({ "id": msg_id, "result": result.to_json() }).to_string());
+    match msg_id.strip_prefix('@').and_then(|r| r.split_once('|')) {
+        Some((world, _)) => signet_extensions::isolation::route(world, &js),
+        None => js,
+    }
 }
 
 /// An event for every listener of an extension page or background.
@@ -89,29 +118,34 @@ pub fn ctx_js(name: &str, args: &[Value]) -> String {
     dispatch("signet-crx-ctx", &json!({ "name": name, "args": args }).to_string())
 }
 
-/// An event for the content scripts of one extension in a frame.
+/// An event for the content script world of one extension in a frame.
 pub fn hub_js(ext: &str, name: &str, args: &[Value]) -> String {
-    format!("try{{__signetCrxHub.emit({},{},{})}}catch(e){{}};", js_str(ext), js_str(name), json!(args))
+    let world = signet_extensions::isolation::world_name(ext, &signet_extensions::isolation::WorldKind::ContentScript);
+    signet_extensions::isolation::route(&world, &event_js(name, args))
 }
 
-/// The page script of a content script scope. All extensions of a frame share `window.__signetCrx` (one bridge), whose
-/// calls carry no extension id. Each scope therefore runs with a private bridge that wraps every call in an envelope
-/// (`__ext`) naming the extension and the context id the app handed out; the app checks both against the frame the
-/// message comes from. Events for content scripts arrive through `__signetCrxHub`.
-pub fn content_wrapper(ext: &str, ctx_id: &str, script: &str) -> String {
-    let (e, c) = (js_str(ext), js_str(ctx_id));
+/// What a world needs before anything else: its bridge function and the prefix of its call ids. The binding
+/// (`__signetIso`) exists in this world only; it is captured and removed, so scripts of the extension cannot misuse it.
+pub fn world_prelude(world: &str) -> String {
     format!(
-        "{bridge}\n;(function(){{var g=globalThis,base=g.__signetCrx;if(!base)return;\
-var hub=g.__signetCrxHub;if(!hub){{hub={{subs:{{}},emit:function(x,n,a){{var l=hub.subs[x]||[];for(var i=0;i<l.length;i++){{try{{l[i](n,a||[])}}catch(e){{}}}}}}}};\
-Object.defineProperty(g,'__signetCrxHub',{{value:hub,enumerable:false,configurable:true}})}}\
-var mine={{context:null,call:function(m,a){{return base.call('__ext',[{e},{c},m,a||[]])}},subscribe:function(cb){{(hub.subs[{e}]=hub.subs[{e}]||[]).push(cb)}}}};\
-g.__signetCrx=mine;try{{\n{script}\n}}finally{{g.__signetCrx=base}}}})();",
-        bridge = signet_extensions::assets::BRIDGE_JS
+        "(function(){{var b=globalThis.__signetIso;if(typeof b!=='function')return;\
+var post=function(c,j){{b(JSON.stringify([String(c),String(j)]))}};\
+Object.defineProperty(globalThis,'__signetPost',{{value:post,configurable:true,writable:true}});\
+Object.defineProperty(globalThis,'__signetCrxIdPrefix',{{value:{},configurable:true,writable:true}});\
+try{{delete globalThis.__signetIso}}catch(e){{}}}})();",
+        js_str(&format!("@{world}|"))
     )
+}
+
+/// The program that makes the content script `chrome` of an extension in its isolated world, once per document. `script`
+/// is the host's page script for the `content` kind.
+pub fn content_world_setup(world: &str, ext: &str, script: &str) -> String {
+    format!("{}\nif(!(globalThis.__signetContent&&globalThis.__signetContent[{}])){{\n{script}\n}}", world_prelude(world), js_str(ext))
 }
 
 /// The program of one content script group, started according to its `run_at`.
 pub fn injection_js(inj: &Injection) -> String {
+    let (_, js) = signet_extensions::isolation::split_tag(&inj.js);
     let mut body = String::new();
     if !inj.css.is_empty() {
         body.push_str(&format!(
@@ -120,7 +154,7 @@ if(document.documentElement)add();else{{var mo=new MutationObserver(function(){{
             js_str(&inj.css)
         ));
     }
-    body.push_str(&inj.js);
+    body.push_str(js);
     let run = format!("var run=function(){{try{{\n{body}\n}}catch(e){{console.error('[signet] content script failed',e)}}}};");
     match inj.run_at {
         RunAt::DocumentStart => format!("(function(){{{run}run()}})();"),
@@ -142,7 +176,12 @@ pub const STORE_CSS_SCRIPT: &str = "(function(){var css='[aria-label*=\"Switch t
 var add=function(){var s=document.createElement('style');s.textContent=css;(document.head||document.documentElement).appendChild(s)};\
 if(document.documentElement)add();else document.addEventListener('DOMContentLoaded',add,{once:true})})();";
 
-const WORKER_POLYFILL: &str = "self.importScripts=function(){for(var i=0;i<arguments.length;i++){var u=new URL(arguments[i],location.href).href;var x=new XMLHttpRequest();x.open('GET',u,false);x.send();\
+/// Path of the generated file that holds [`WORKER_POLYFILL`]: it cannot be inline, the CSP of the page forbids it.
+pub const POLYFILL_PAGE: &str = "_generated_background_polyfill.js";
+
+/// `importScripts` and the worker globals for the generated background page (it evaluates the files: that page needs
+/// `'unsafe-eval'` in its CSP, see `files.rs`).
+pub const WORKER_POLYFILL: &str = "self.importScripts=function(){for(var i=0;i<arguments.length;i++){var u=new URL(arguments[i],location.href).href;var x=new XMLHttpRequest();x.open('GET',u,false);x.send();\
 if(x.status>=400||(!x.status&&!x.responseText))throw new Error('importScripts failed: '+u);(0,eval)(x.responseText+'\\n//# sourceURL='+u)}};\
 self.skipWaiting=function(){return Promise.resolve()};self.clients={claim:function(){return Promise.resolve()},matchAll:function(){return Promise.resolve([])}};";
 
@@ -158,7 +197,7 @@ pub fn background_page(entry: &BackgroundEntry) -> Option<String> {
         BackgroundEntry::Scripts(list) => list.iter().map(|s| format!("<script src=\"/{}\"></script>", attr(s.trim_start_matches('/')))).collect::<Vec<_>>().join(""),
         BackgroundEntry::Page(_) | BackgroundEntry::None => return None,
     };
-    Some(format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>Background</title><script>{WORKER_POLYFILL}</script></head><body>{scripts}</body></html>"))
+    Some(format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>Background</title><script src=\"/{POLYFILL_PAGE}\"></script></head><body>{scripts}</body></html>"))
 }
 
 /// The URL of the page that runs an extension's background, `None` when it has none.
@@ -240,14 +279,44 @@ mod tests {
         let js = reply_js("c1", &CrxResult::ok(json!({ "a": "q\"uote" })));
         assert!(js.starts_with("try{window.__signetCrxDispatch(\"signet-crx-reply\","));
         assert!(js.contains("\\\"ok\\\":true"));
-        assert!(hub_js(ID, "runtime.onMessage", &[json!(1)]).contains("__signetCrxHub.emit"));
+        assert!(hub_js(ID, "runtime.onMessage", &[json!(1)]).contains("__signetCrxDispatch"));
     }
 
     #[test]
-    fn content_wrapper_namespaces_the_bridge() {
-        let w = content_wrapper(ID, "ctx-1", "globalThis.X=1;");
-        assert!(w.contains("base.call('__ext',[\"abcdefghijklmnopabcdefghijklmnop\",\"ctx-1\",m,a||[]])"));
-        assert!(w.contains("globalThis.X=1;") && w.contains("g.__signetCrx=base"));
+    fn javascript_navigations_never_reach_the_host() {
+        let m = parse_message(r#"{"id":"c1","method":"tabs.update","args":[{"url":"javascript:alert(1)"}]}"#).unwrap();
+        assert_eq!((m.id.as_str(), m.method.as_str()), ("c1", REFUSED_METHOD));
+        assert_eq!(m.args, json!([signet_extensions::isolation::JAVASCRIPT_URL_ERROR]));
+        assert_eq!(parse_message(r#"{"id":"c2","method":"tabs.update","args":[{"url":"https://x.test/"}]}"#).unwrap().method, "tabs.update");
+    }
+
+    #[test]
+    fn a_world_gets_its_own_bridge_and_call_id_prefix() {
+        let w = content_world_setup("signet:cs:x", ID, "globalThis.X=1;");
+        assert!(w.contains("globalThis.__signetIso") && w.contains("\"@signet:cs:x|\"") && w.contains("delete globalThis.__signetIso"));
+        assert!(w.contains("globalThis.X=1;") && w.contains(&format!("__signetContent[\"{ID}\"]")));
+        // No envelope, no shared hub: the world is the identity.
+        assert!(!w.contains("__ext") && !w.contains("__signetCrxHub"));
+    }
+
+    #[test]
+    fn replies_and_events_for_a_world_are_routed_to_it() {
+        let r = reply_js("@signet:cs:x|c1", &CrxResult::ok(json!(1)));
+        assert!(r.starts_with("/*@world:signet:cs:x*/try{window.__signetCrxDispatch(\"signet-crx-reply\""));
+        // The page's own world and extension pages keep the plain program.
+        assert!(reply_js("c1", &CrxResult::ok(json!(1))).starts_with("try{"));
+        let e = hub_js(ID, "runtime.onMessage", &[json!(1)]);
+        assert!(e.starts_with(&format!("/*@world:signet:cs:{ID}*/")) && e.contains("signet-crx-event"));
+    }
+
+    #[test]
+    fn envelopes_from_a_page_are_not_opened() {
+        let forged = Msg { id: "c1".into(), method: "__ext".into(), args: json!([ID, "ctx", "tabs.query", [{}], "guess", "content_script"]) };
+        assert!(unwrap_content(&forged).is_none());
+        let real = parse_message(&signet_extensions::isolation::envelope("c2", ID, "ctx", "runtime.sendMessage", &json!(["hi"]), signet_extensions::context_kind::ContextKind::ContentScript).to_string()).unwrap();
+        let (ext, ctx, inner) = unwrap_content(&real).unwrap();
+        assert_eq!((ext.as_str(), ctx.as_str(), inner.method.as_str(), inner.id.as_str()), (ID, "ctx", "runtime.sendMessage", "c2"));
+        assert_eq!(unwrap_content_ex(&real).unwrap().kind, signet_extensions::context_kind::ContextKind::ContentScript);
     }
 
     #[test]
@@ -262,7 +331,7 @@ mod tests {
     #[test]
     fn the_background_page_loads_the_worker_script() {
         let html = background_page(&BackgroundEntry::ServiceWorker { path: "sw.js".into(), module: true }).unwrap();
-        assert!(html.contains("<script type=\"module\" src=\"/sw.js\">") && html.contains("importScripts"));
+        assert!(html.contains("<script type=\"module\" src=\"/sw.js\">") && html.contains(POLYFILL_PAGE) && !html.contains("importScripts"), "no inline script: the CSP forbids it");
         let many = background_page(&BackgroundEntry::Scripts(vec!["a.js".into(), "b.js".into()])).unwrap();
         assert!(many.contains("src=\"/a.js\"") && many.contains("src=\"/b.js\""));
         assert!(background_page(&BackgroundEntry::Page("bg.html".into())).is_none());

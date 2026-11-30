@@ -55,7 +55,8 @@
     context: null,
     call: function (method, args) {
       return new Promise(function (resolve) {
-        var id = 'c' + ++counter
+        // In an isolated world the app sets a prefix naming the world, so a reply finds its way back to it.
+        var id = (root.__signetCrxIdPrefix || '') + 'c' + ++counter
         pending.set(id, resolve)
         try {
           post({ id: id, method: method, args: args || [] })

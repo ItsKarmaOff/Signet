@@ -132,6 +132,7 @@ pub fn frame_access_error(access: &Access, ext: &str, url: &str, fallback: &str)
     }
     let scheme = effective.split_once(':').map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
     match scheme.as_str() {
+        "file" if !crate::isolation::file_scheme_allowed(ext) => return Some(DENIED.into()),
         "http" | "https" | "file" | "ftp" => {}
         "chrome-extension" => return Some("Cannot access a chrome-extension:// URL of different extension.".into()),
         "" => return Some(DENIED.into()),
@@ -562,7 +563,7 @@ impl RegisteredScript {
 /// not count for them).
 pub fn dynamic_applies(cs: &ContentScript, frame: &FrameContext, ext: &str, origins: &Access) -> bool {
     let url = if frame.url == "about:blank" || frame.url == "about:srcdoc" || frame.url.starts_with("data:") { frame.fallback_url.unwrap_or(frame.url) } else { frame.url };
-    applies(cs, frame) && can_access_url(&Access { permissions: vec![], origins: origins.origins.clone() }, ext, url)
+    crate::isolation::frame_injectable(ext, frame.url, false) && frame.fallback_url.is_none_or(|u| crate::isolation::frame_injectable(ext, u, false)) && applies(cs, frame) && can_access_url(&Access { permissions: vec![], origins: origins.origins.clone() }, ext, url)
 }
 
 /// The plan of a registered script in the shape the injector uses.

@@ -74,8 +74,8 @@ Known limitations of this strategy (Electron had them partly, others are new):
 - The background is a **page, not a service worker**: no `install`/`fetch` events, no `self.registration`, no 30 s idle stop
   (it stays alive; the wake logic only matters if the web layer stops it). `importScripts` and module workers must be
   emulated by the generated background page (`<script>` tags, `type=module` honoured).
-- **No isolated world** for content scripts (CEF has none): each script group runs in its own function scope with a private
-  `chrome`, but the page can read its globals and tamper with prototypes. `world: "MAIN"` runs without `chrome`.
+- Content scripts run in a **real isolated world** (CDP, see section 9 "Isolation"); the old function scope emulation is gone.
+  `world: "MAIN"` runs in the page without `chrome`.
 - Strict page CSP does not block injection (the browser process executes the script), but extensions that inject `<script>`
   elements see the CSP.
 - Not provided (placeholders that report "not supported in Signet", from `assets/api-catalog.json`): `sidePanel`, `debugger`,
@@ -240,7 +240,7 @@ folders stay in `state.json` settings (signet-core); the host returns the new li
 
 ## 6. Risks
 
-- Biggest: no real service worker and no isolated world (above); some extensions (Bitwarden, uBlock Origin) lean on both.
+- Biggest: no real service worker (above) and isolated worlds that start after the commit (section 9); some extensions (Bitwarden, uBlock Origin) lean on both.
   uBO Lite style DNR-only extensions are the best fit; password managers need `nativeMessaging`/`scripting` first.
 - `chrome.tabs`/`scripting`/`cookies`/`webRequest` coverage is the main gap to close for popular extensions.
 - CEF hooks for header rewriting are weaker than Electron's `session.webRequest`: request headers can be set, response header
@@ -369,3 +369,85 @@ Known gaps of this layer: no `externally_connectable` for web pages, a sleeping 
 offscreen pages are gated as `offscreen_extension` by the host but the page script still builds the full `chrome` object (the
 app does not tell the script it is an offscreen document yet), `side_panel` pages are `Tab` pages for the gate, and
 `chrome.userScripts` is always available (the host answers the delegated check with `true`).
+
+## 10. Isolation
+
+Package S: a web page must not act with an extension's privileges. Rules are pure functions in `src/isolation.rs`; the
+engine side is `signet-web` (`isolated.rs`, `isolated_core.rs`, `initiator.rs`); the glue is `signet-app`
+`phase3/extensions/{isolation,bridge,wire,files,scripting}.rs`.
+
+### Worlds
+
+| Script | World | Name | `chrome` | Bridge |
+| --- | --- | --- | --- | --- |
+| Content script `ISOLATED` (manifest, `registerContentScripts`, `executeScript`) | CDP isolated world, one per extension | `signet:cs:<id>` | yes (content namespaces) | `__signetIso` binding, that world only |
+| `USER_SCRIPT` (`userScripts`) | CDP isolated world per extension and `worldId` | `signet:us:<id>:<hex worldId>` | none | binding only, no messaging yet |
+| `world: "MAIN"` (any API) | the page's world, from the bundle | none | none | none |
+| Extension page, background | its own page (extension origin) | none | yes | `__signetPost` (main world of that page) |
+
+How a content script starts: the engine attaches the DevTools agent to every non private tab once an extension needs worlds
+(`set_isolated_enabled`, called by `isolation::tick`). Each commit (`Page.frameNavigated`) asks the app which worlds the
+document gets (`isolation::plan`: `host.injections` grouped by extension and world). The engine binds `__signetIso` to
+each world name with `Runtime.addBinding {executionContextName}` (so the binding does not exist in the page's world),
+creates the world with `Page.createIsolatedWorld`, and evaluates the setup (bridge, `chrome`) and the scripts in it.
+Frames in other processes are attached with `Target.setAutoAttach` (flat sessions) and handled the same way. Worlds are
+recreated at each navigation, forgotten when a frame detaches, and the state of a view is dropped when it closes.
+
+How a call travels: world code calls `__signetPost`, a wrapper over the binding, which gives `Runtime.bindingCalled` with
+the execution context id. Only contexts the engine created are accepted, so the world (and so the extension and kind) is
+known by the engine, not by the payload. The engine turns it into a `PageMessage` on `signet-crx` whose payload is an
+**envelope** `{method: "__ext", args: [ext, context id, method, args, key, kind]}`. `key` is a secret of the process
+(`isolation::key`) that a page never sees: `bridge::unwrap_content` refuses an envelope without it, so a page that posts
+on the same channel from its own world (`__signetPost` still exists there) is dropped. Replies and events go back with
+`/*@world:NAME*/` in front of the program: `WebView::execute_js_in` runs such a program in that world of the targeted
+frames (DevTools frame ids; a world that does not exist is created from the `base` hook). Call ids of a world are
+`@<world>|c<n>`, which is how `reply_js` knows where to send the answer.
+
+### What the host is told (API for the dispatcher)
+
+- `isolation::resolve_sender(shared, view, frame_url, frame_id, msg, PageHints) -> Option<Resolved>` gives the true
+  `ContextKind` (`Worker`, `ExtensionPage`, `ContentScript`, `UserScript`; `WebPage` never gets through), the `PageType`
+  of extension pages (`Background`, `Popup`, `Tab`, `Options`, `SidePanel`, `Offscreen`; sandboxed pages are refused), the
+  extension, the context id and the unwrapped call. `events.rs::ext_sender` should call it instead of its own logic and put
+  `kind` in `ApiContext`.
+- `bridge::unwrap_content_ex` is the same for envelopes only. `signet_extensions::isolation::method_allowed(kind, method)`
+  is the table of who may call what (content scripts: `runtime`, `storage`, `i18n`, `extension`, `dom`; user scripts: their
+  messaging only); it is already applied when an envelope is opened, the dispatcher should apply it for every kind.
+- `isolation::set_file_access(data_dir, ext, allowed)` is the "Allow access to file URLs" toggle (kept in
+  `extension-file-access.json`); `signet_extensions::isolation::file_scheme_allowed(ext)` must back
+  `extension.isAllowedFileSchemeAccess`. Without the toggle `file:` frames are not injected (`contentscripts::scripts_for`,
+  `scripting::dynamic_applies`, `scripting::frame_access_error`). Pages of extensions are never injectable by content
+  scripts, and `executeScript` only enters the extension's own pages.
+- `isolation::screen_call(method, args)` returns Chrome's message ("I'm sorry. I'm afraid I can't do that.") for
+  `tabs.create`, `tabs.update` and `windows.create` with a `javascript:` URL. `bridge::parse_message` already turns such a call
+  into `runtime.__refused`; the entry points in `effects.rs` should call `screen_call` too, to answer with Chrome's text.
+
+### Extension files
+
+`files::serve` decides from the request's real initiator (`signet_web::Initiator`: the frame the engine ties the request to,
+its embedder for iframes, the browser for address bar navigations), never from the referrer (a page can send none).
+Own pages and the browser read everything; others only `web_accessible_resources` matching their origin (`matches`) or
+extension id (`extension_ids`); MV2 lists are open to every page. CORS answers echo the exact `Origin` of an allowed request
+and never send `*`. HTML pages get the manifest `content_security_policy` (MV3 `extension_pages` refused when it allows
+more than `'self'`; defaults for MV2 and MV3), sandbox pages (`sandbox.pages`) the sandbox CSP and no page script, and COEP /
+COOP when declared. `use_dynamic_url` resources are also served under a session id (`isolation::dynamic_id`).
+
+### Residual risk and limits
+
+- **Start time.** Isolated scripts start after the commit through the DevTools channel, not before the first page script:
+  `run_at: document_start` is "as soon as possible" (milliseconds), not guaranteed. `world: "MAIN"` scripts start in the
+  bundle, before the page. The first document of a new tab can be missed when its commit beats the CDP setup.
+- **Attached agent.** Attaching DevTools to every tab can make Chromium resize the view after navigations (the flash the
+  CDP helper documents). It is only done once an extension needs worlds, and not for private tabs.
+- **Frame ids.** Content script senders and `scripting` frame ids in isolated worlds are DevTools ids; `scripting` results
+  use the engine's numbers matched by URL and order (`match_frames`), content script `sender.frameId` of sub frames is a hash.
+- **Document ids.** The `documentId` of `scripting` reports is minted per world, so the isolated and main worlds of one
+  document report different ids.
+- **User scripts.** `csp` of a world is stored but cannot be enforced; `messaging` has no bridge yet (the sender API is ready).
+- **`about:blank` frames** get no content scripts (`match_about_blank` is not honoured by the world plan).
+- **Dynamic URLs.** Real ids still work for `use_dynamic_url` resources (`STRICT_DYNAMIC_URL` is off) until `runtime.getURL`
+  hands out dynamic ones; extension pages under a dynamic id get no APIs.
+- **Background CSP.** The generated page that stands in for a service worker gets `'unsafe-eval'` (the `importScripts`
+  emulation evaluates files); other extension pages never do.
+- **Fallback.** If CDP cannot be set up (an error answer), content scripts of that tab do not run: there is no silent
+  fallback to the page's world. The page's own world never gets `chrome`.

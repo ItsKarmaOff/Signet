@@ -21,6 +21,7 @@ mod dialogs;
 mod effects;
 mod events;
 mod files;
+mod isolation;
 mod popup;
 mod scripting;
 mod shared;
@@ -111,6 +112,7 @@ pub(super) fn startup(core: &mut Core) {
     let host = ExtensionHost::new(cfg);
     let shared = Arc::new(Shared::new(host));
     wire::install(&shared);
+    isolation::install(&shared, &core.data_dir);
     core.phase3.extensions.rt = Some(Runtime {
         shared: shared.clone(),
         bg: HashMap::new(),

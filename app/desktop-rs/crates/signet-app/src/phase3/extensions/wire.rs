@@ -1,7 +1,6 @@
 //! Hooks that run on CEF helper threads: the scheme handler, the per-document program (page scripts, content scripts)
 //! and the request filter. They only touch `Shared`; the host is locked for short moments.
 
-use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,9 +10,10 @@ use signet_extensions::dnr_engine::{RequestDetails, RequestOutcome};
 use signet_extensions::host::Frame;
 use signet_web::{FrameInfo, RequestDecision, RequestInfo};
 
-use super::bridge::{content_wrapper, extension_id_of, frame_number, injection_js, BG_MARKER, POPUP_SIZE_SCRIPT, STORE_CSS_SCRIPT};
+use super::bridge::{extension_id_of, frame_number, injection_js, BG_MARKER, POPUP_SIZE_SCRIPT, STORE_CSS_SCRIPT};
 use super::ctx::Kind;
 use super::files;
+use super::isolation::{self, is_page_url};
 use super::shared::Shared;
 use crate::phase3::hooks;
 
@@ -32,15 +32,25 @@ pub fn install(shared: &Arc<Shared>) {
     super::webapis::install(shared);
 }
 
-fn is_page_url(url: &str) -> bool {
-    ["http://", "https://", "file://", "ftp://"].iter().any(|p| url.starts_with(p))
+/// The path of a `chrome-extension://<id>/<path>` URL, without the leading slash, the query and the fragment.
+fn rel_path(url: &str) -> String {
+    let rest = url.strip_prefix("chrome-extension://").unwrap_or("");
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    path.split_once('/').map(|(_, p)| p.to_string()).unwrap_or_default()
 }
 
-/// The JavaScript to run first in a frame, or `None`.
+/// The JavaScript to run first in the page's own world of a frame, or `None`. Content scripts of the `ISOLATED` and
+/// `USER_SCRIPT` worlds are not here: they run in their own worlds (`isolation`).
 pub fn bundle(s: &Shared, f: &FrameInfo) -> Option<String> {
     if let Some(ext) = extension_id_of(&f.url) {
-        if !s.loaded.read().ok()?.contains_key(&ext) {
-            return None;
+        {
+            let loaded = s.loaded.read().ok()?;
+            let l = loaded.get(&ext)?;
+            // A sandboxed page has an opaque origin and no extension APIs: it gets no page script, so it has no context
+            // and nothing it posts is accepted.
+            if signet_extensions::isolation::is_sandbox_page(&l.manifest, &rel_path(&f.url)) {
+                return None;
+            }
         }
         let kind = if f.is_main_frame && f.url.ends_with(BG_MARKER) { Kind::Worker } else { Kind::Page };
         let ctx = s.ctxs().open(&ext, kind, f.view, &f.frame_id, &f.url);
@@ -63,26 +73,17 @@ pub fn bundle(s: &Shared, f: &FrameInfo) -> Option<String> {
 fn content_scripts(s: &Shared, f: &FrameInfo) -> Option<String> {
     let host = s.host_within(HOST_WAIT)?;
     let injections = host.injections(&Frame { url: &f.url, is_main_frame: f.is_main_frame, fallback_url: None }, None);
-    if injections.is_empty() {
+    // Only `world: "MAIN"` scripts: they share the page's globals and get no `chrome` and no bridge.
+    let (main, _) = isolation::group(&injections);
+    if main.is_empty() {
         return None;
     }
     let mut out = String::new();
-    let mut done: HashSet<String> = HashSet::new();
-    let frame = frame_number(&f.frame_id, f.is_main_frame);
-    for first in &injections {
-        if !done.insert(first.extension_id.clone()) {
-            continue;
-        }
-        let ctx = s.ctxs().open(&first.extension_id, Kind::Content, f.view, &f.frame_id, &f.url);
-        let Some(script) = host.page_script(&first.extension_id, "content", &ctx.id, None, frame) else { continue };
-        out.push_str(&content_wrapper(&first.extension_id, &ctx.id, &script));
+    for inj in &main {
+        out.push_str(&injection_js(inj));
         out.push('\n');
-        for inj in injections.iter().filter(|i| i.extension_id == first.extension_id) {
-            out.push_str(&injection_js(inj));
-            out.push('\n');
-        }
     }
-    (!out.is_empty()).then_some(out)
+    Some(out)
 }
 
 fn request(s: &Shared, r: &RequestInfo) -> Option<RequestDecision> {
@@ -136,10 +137,15 @@ mod tests {
             "manifest_version": 3, "name": "Probe", "version": "1.0",
             "background": { "service_worker": "sw.js" },
             "action": { "default_popup": "popup.html" },
-            "content_scripts": [{ "matches": ["https://example.com/*"], "js": ["content.js"], "run_at": "document_end" }]
+            "sandbox": { "pages": ["sandbox.html"] },
+            "content_scripts": [
+                { "matches": ["https://example.com/*"], "js": ["content.js"], "run_at": "document_end" },
+                { "matches": ["https://example.com/*"], "js": ["main.js"], "run_at": "document_start", "world": "MAIN" }
+            ]
         });
         std::fs::write(ext.path().join("manifest.json"), manifest.to_string()).unwrap();
         std::fs::write(ext.path().join("content.js"), "window.__ran = 42;").unwrap();
+        std::fs::write(ext.path().join("main.js"), "window.__main = 1;").unwrap();
         let mut host = ExtensionHost::new(HostConfig::new(data.path()));
         let fx = host.add_unpacked(ext.path()).unwrap();
         let shared = Shared::new(host);
@@ -155,21 +161,51 @@ mod tests {
     }
 
     #[test]
-    fn extension_frames_get_their_page_script_and_content_scripts_get_a_private_bridge() {
+    fn extension_frames_get_their_page_script_and_web_pages_only_main_world_scripts() {
         let (_d, _e, shared, id) = with_extension();
         let popup = bundle(&shared, &frame(&format!("chrome-extension://{id}/popup.html"), true, false)).unwrap();
         assert!(popup.contains("__signetExtensionConfig") && popup.contains("\"kind\":\"page\""));
         let worker = bundle(&shared, &frame(&format!("chrome-extension://{id}/_generated_background_page.html{BG_MARKER}"), true, false)).unwrap();
         assert!(worker.contains("\"kind\":\"worker\""));
+        // The page's own world gets the MAIN script and nothing that could reach the extension: no bridge, no chrome.
         let page = bundle(&shared, &frame("https://example.com/a", true, false)).unwrap();
-        assert!(page.contains("__signetCrxHub") && page.contains("window.__ran = 42;") && page.contains("DOMContentLoaded"));
+        assert!(page.contains("window.__main = 1;") && !page.contains("window.__ran") && !page.contains("__signetCrx") && !page.contains("__signetContent") && !page.contains("__signetExtensionConfig"));
         for js in [&popup, &worker, &page, &(page.clone() + super::POPUP_SIZE_SCRIPT), &STORE_CSS_SCRIPT.to_string()] {
             assert_parses(js);
         }
         assert!(bundle(&shared, &frame("https://other.org/", true, false)).is_none());
         assert!(bundle(&shared, &frame("https://example.com/a", true, true)).is_none());
-        // Three contexts were registered: popup, worker and the content script.
-        assert_eq!(shared.ctxs().take_opened().len(), 3);
+        // Two contexts were registered: popup and worker. Content script contexts come with their world.
+        assert_eq!(shared.ctxs().take_opened().len(), 2);
+    }
+
+    #[test]
+    fn sandboxed_extension_pages_get_no_page_script() {
+        let (_d, _e, shared, id) = with_extension();
+        assert!(bundle(&shared, &frame(&format!("chrome-extension://{id}/sandbox.html"), true, false)).is_none());
+        assert!(bundle(&shared, &frame(&format!("chrome-extension://{id}/sandbox.html?x=1#y"), false, false)).is_none());
+        assert!(bundle(&shared, &frame(&format!("chrome-extension://{id}/popup.html"), true, false)).is_some());
+    }
+
+    #[test]
+    fn content_scripts_run_in_a_world_of_their_own_with_the_bridge_only_there() {
+        let (_d, _e, shared, id) = with_extension();
+        let f = signet_web::IsolatedFrame { view: ViewId(5), frame_id: "F1".into(), parent_frame_id: None, url: "https://example.com/a".into(), is_main_frame: true };
+        let worlds = isolation::plan(&shared, &f);
+        assert_eq!(worlds.len(), 1);
+        let w = &worlds[0];
+        assert_eq!(w.name, format!("signet:cs:{id}"));
+        assert!(w.source.contains("globalThis.__signetIso") && w.source.contains("__signetContent") && w.source.contains("window.__ran = 42;") && w.source.contains("DOMContentLoaded"));
+        assert!(!w.source.contains("window.__main"), "MAIN scripts stay in the page's world");
+        assert_parses(&w.source);
+        // The context of that frame was registered for the world, as a content script.
+        assert!(shared.ctxs().content_of(ViewId(5), "F1", &id).is_some());
+        // Nothing for pages the extension does not match, or for pages of extensions.
+        let mut other = f.clone();
+        other.url = "https://other.org/".into();
+        assert!(isolation::plan(&shared, &other).is_empty());
+        other.url = format!("chrome-extension://{id}/popup.html");
+        assert!(isolation::plan(&shared, &other).is_empty());
     }
 
     #[test]

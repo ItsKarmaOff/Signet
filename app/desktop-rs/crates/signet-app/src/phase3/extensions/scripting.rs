@@ -8,11 +8,11 @@ use std::sync::Arc;
 use serde_json::Value;
 use signet_core::ids::now_ms;
 use signet_extensions::host::Effect;
-use signet_extensions::scripting::{build_js, plan_frames, FrameDesc, FrameResult, FrameSelect, ScriptJob, ScriptOp};
+use signet_extensions::isolation::{self as iso, WorldKind};
+use signet_extensions::scripting::{build_js, plan_frames, ExecWorld, FrameDesc, FrameResult, FrameSelect, ScriptJob, ScriptOp};
 use signet_web::{FrameTarget, ViewId, WebView};
 
-use super::bridge::{content_wrapper, frame_number};
-use super::ctx::Kind;
+use super::bridge::frame_number;
 use super::shared::Shared;
 use super::tabhost::snapshot;
 use crate::browser::Core;
@@ -28,6 +28,8 @@ struct Job {
     got: Vec<FrameResult>,
     documents: Option<Vec<String>>,
     deadline: i64,
+    /// Frame numbers the extension knows, by the frame id the reports come with (isolated worlds use DevTools ids).
+    numbers: HashMap<String, i64>,
 }
 
 #[derive(Default)]
@@ -63,8 +65,27 @@ impl Core {
         let dirs = shared.loaded.read().map(|m| m.iter().map(|(k, v)| (k.clone(), v.dir.clone())).collect()).unwrap_or_default();
         let snap = snapshot(self, dirs);
         let Some(view) = snap.views.get(&job.tab_id).and_then(|v| WebView::from_id(*v)) else { return fail("The tab is not loaded.".into()) };
-        let frames = view.frames();
-        let descs: Vec<FrameDesc> = frames.iter().map(|f| FrameDesc { number: frame_number(&f.id, f.is_main), url: f.url.clone(), is_main: f.is_main }).collect();
+        // Programs for an isolated world are sent to frames by their DevTools id; the numbers the extension sees stay the
+        // engine's (matched by URL and order, see `iso::match_frames`).
+        let iso_exec = matches!(&job.op, ScriptOp::Execute { spec, .. } if spec.world != ExecWorld::Main);
+        let cef_frames = view.frames();
+        let (frames, numbers) = if iso_exec {
+            let iso_frames = view.isolated_frames();
+            if iso_frames.is_empty() {
+                return fail("Cannot access contents of the page: this tab does not run extension scripts.".into());
+            }
+            let key = |f: &signet_web::FrameDescription| (f.url.clone(), f.is_main);
+            let pairs = iso::match_frames(&cef_frames.iter().map(key).collect::<Vec<_>>(), &iso_frames.iter().map(key).collect::<Vec<_>>());
+            let numbers: HashMap<String, i64> = iso_frames
+                .iter()
+                .zip(pairs)
+                .map(|(f, m)| (f.id.clone(), m.map(|j| frame_number(&cef_frames[j].id, cef_frames[j].is_main)).unwrap_or_else(|| frame_number(&f.id, f.is_main))))
+                .collect();
+            (iso_frames, numbers)
+        } else {
+            (cef_frames, HashMap::new())
+        };
+        let descs: Vec<FrameDesc> = frames.iter().map(|f| FrameDesc { number: numbers.get(&f.id).copied().unwrap_or_else(|| frame_number(&f.id, f.is_main)), url: f.url.clone(), is_main: f.is_main }).collect();
         let ext = job.extension_id.clone();
         let picked = match plan_frames(&job.frames, job.tab_id, &ext, &job.access, &descs) {
             Ok(p) => p,
@@ -85,7 +106,12 @@ impl Core {
             }
             ScriptOp::Execute { spec, token } => {
                 let program = build_js(&spec, &ext, &token);
-                let isolated = spec.world == signet_extensions::scripting::ExecWorld::Isolated;
+                // ISOLATED and USER_SCRIPT programs go to their own world (created on demand); MAIN ones to the page's.
+                let world = match spec.world {
+                    ExecWorld::Isolated => Some(iso::world_name(&ext, &WorldKind::ContentScript)),
+                    ExecWorld::UserScript => Some(iso::world_name(&ext, &WorldKind::UserScript(None))),
+                    ExecWorld::Main => None,
+                };
                 let documents = match &job.frames {
                     FrameSelect::Documents(d) => Some(d.clone()),
                     _ => None,
@@ -93,7 +119,10 @@ impl Core {
                 let mut waiting = HashSet::new();
                 for i in &picked {
                     let f = &frames[*i];
-                    let code = if isolated { format!("{}\n{program}", self.content_scope_js(shared, &ext, view.id(), &f.id, &f.url, f.is_main, job.tab_id)) } else { program.clone() };
+                    let code = match &world {
+                        Some(w) => iso::route(w, &program),
+                        None => program.clone(),
+                    };
                     if view.execute_js_in(&FrameTarget::Id(f.id.clone()), &code) > 0 {
                         waiting.insert(f.id.clone());
                     }
@@ -102,27 +131,11 @@ impl Core {
                     return fail("The frame was removed.".into());
                 }
                 if let Some(rt) = self.phase3.extensions.rt.as_mut() {
-                    rt.scripts.jobs.insert(token, Job { call_id, view: view.id(), waiting, got: vec![], documents, deadline: now_ms() + REPORT_TIMEOUT_MS });
+                    rt.scripts.jobs.insert(token, Job { call_id, view: view.id(), waiting, got: vec![], documents, deadline: now_ms() + REPORT_TIMEOUT_MS, numbers });
                 }
                 vec![]
             }
         }
-    }
-
-    /// The program that gives a frame the extension's content-script `chrome` (once per document).
-    #[allow(clippy::too_many_arguments)]
-    fn content_scope_js(&self, shared: &Arc<Shared>, ext: &str, view: ViewId, frame_id: &str, url: &str, is_main: bool, tab: i64) -> String {
-        let ctx = {
-            let mut ctxs = shared.ctxs();
-            match ctxs.content_of(view, frame_id, ext) {
-                Some(c) => c,
-                None => ctxs.open(ext, Kind::Content, view, frame_id, url),
-            }
-        };
-        let Some(script) = shared.host().page_script(ext, "content", &ctx.id, Some(tab), frame_number(frame_id, is_main)) else { return String::new() };
-        let installer = content_wrapper(ext, &ctx.id, &script);
-        let name = serde_json::to_string(ext).unwrap_or_default();
-        format!("if(!(globalThis.__signetContent&&globalThis.__signetContent[{name}])){{\n{installer}\n}}")
     }
 
     /// A frame reported (`signet-crx-script`).
@@ -135,7 +148,8 @@ impl Core {
             return;
         }
         if !report.skip {
-            job.got.push(FrameResult { frame_id: frame_number(frame_id, is_main), document_id: report.document_id, result: report.result, error: report.error });
+            let number = job.numbers.get(frame_id).copied().unwrap_or_else(|| frame_number(frame_id, is_main));
+            job.got.push(FrameResult { frame_id: number, document_id: report.document_id, result: report.result, error: report.error });
         }
         if job.waiting.is_empty() {
             self.ext_script_finish(shared, &report.token, None);

@@ -38,6 +38,10 @@ wrap_dev_tools_message_observer! {
                     with_state(|st| st.cdp_ready.push((done, result)));
                 }
             } else if let Some(method) = event_method(bytes) {
+                // Isolated worlds: frames, contexts, bindings and attached targets (queued, see `run_ready`).
+                if crate::isolated::wants(&method) {
+                    crate::isolated::on_raw_event(self.view, &method, bytes);
+                }
                 let wanted = with_state(|st| st.cdp.get(&self.view).map(|c| c.subscribed.contains(&method))).flatten().unwrap_or(false);
                 if wanted {
                     let params = serde_json::from_slice::<serde_json::Value>(bytes)
@@ -91,6 +95,7 @@ pub(crate) fn run_ready() {
 
 /// Drop the state of a closed view; pending calls fail.
 pub(crate) fn detach(view: ViewId) {
+    crate::isolated::forget(view);
     let pending: Vec<Done> = with_state(|st| st.cdp.remove(&view).map(|c| c.pending.into_values().collect())).flatten().unwrap_or_default();
     with_state(|st| st.cdp_ready.extend(pending.into_iter().map(|p| (p, Err("view closed".to_string())))));
 }
@@ -109,6 +114,11 @@ pub(crate) fn subscribe(view: ViewId, methods: &[&str], on: bool) {
 
 /// Send a CDP command. `done` runs on the main thread when the result (JSON of `result`) or error arrives.
 pub(crate) fn send(host: &BrowserHost, view: ViewId, method: &str, params_json: &str, done: Done) {
+    send_session(host, view, None, method, params_json, done)
+}
+
+/// Same as [`send`] for a session of an attached target (a frame in another process); `None` is the page itself.
+pub(crate) fn send_session(host: &BrowserHost, view: ViewId, session: Option<&str>, method: &str, params_json: &str, done: Done) {
     let params: serde_json::Value = if params_json.trim().is_empty() {
         serde_json::json!({})
     } else {
@@ -125,7 +135,11 @@ pub(crate) fn send(host: &BrowserHost, view: ViewId, method: &str, params_json: 
     let Some(id) = id else { return done(Err("not initialized".into())) };
     crate::view::tlog(|| format!("CDP send view={} {}", view.0, method));
     ensure_attached(view, host);
-    let msg = serde_json::json!({"id": id, "method": method, "params": params}).to_string();
+    let mut msg = serde_json::json!({"id": id, "method": method, "params": params});
+    if let Some(s) = session {
+        msg["sessionId"] = serde_json::json!(s);
+    }
+    let msg = msg.to_string();
     with_state(|st| st.cdp.entry(view).or_default().pending.insert(id, done));
     if host.send_dev_tools_message(Some(msg.as_bytes())) != 1 {
         let d = with_state(|st| st.cdp.get_mut(&view).and_then(|c| c.pending.remove(&id))).flatten();
