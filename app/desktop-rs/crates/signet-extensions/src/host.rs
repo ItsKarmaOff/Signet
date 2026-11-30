@@ -1540,10 +1540,8 @@ impl ExtensionHost {
             },
             "tabs.getCurrent" => {
                 // Only a context that belongs to a tab has a "current" tab; extension pages in tabs report theirs.
-                match call.context.kind {
-                    ContextKind::Worker => CrxResult::Ok(None),
-                    ContextKind::Page => CrxResult::Ok(None),
-                }
+                let _ = call.context.kind;
+                CrxResult::Ok(None)
             }
             "tabs.query" => {
                 let q = a(0);
@@ -1602,7 +1600,8 @@ impl ExtensionHost {
             "runtime.__openContext" => {
                 let kind = match call.context.kind {
                     ContextKind::Worker => Kind::Worker,
-                    ContextKind::Page => Kind::Page,
+                    ContextKind::ContentScript => Kind::ContentScript,
+                    _ => Kind::Page,
                 };
                 let info = a(0);
                 let kind = if info.get("contentScript").and_then(|b| b.as_bool()) == Some(true) { Kind::ContentScript } else { kind };
@@ -1883,7 +1882,7 @@ mod tests {
     }
 
     fn ctx(kind: ContextKind, id: &str) -> ApiContext {
-        ApiContext { kind, id: id.into(), url: String::new() }
+        ApiContext::new(kind, id, "")
     }
 
     fn call(h: &mut ExtensionHost, id: &str, n: u64, ctx_: ApiContext, method: &str, args: Value) -> Vec<Effect> {
@@ -1939,10 +1938,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host(d.path());
         let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "permissions": ["storage"] }));
-        let fx = call(&mut h, &id, 1, ctx(ContextKind::Page, "p"), "storage.local.set", json!([{ "k": 1 }]));
+        let fx = call(&mut h, &id, 1, ctx(ContextKind::ExtensionPage, "p"), "storage.local.set", json!([{ "k": 1 }]));
         assert_eq!(reply_of(&fx, 1), Some(CrxResult::Ok(None)));
         assert!(fx.iter().any(|e| matches!(e, Effect::Router(RouterAction::DeliverRunning { name, .. }) if name == "storage.onChanged")));
-        let fx = call(&mut h, &id, 2, ctx(ContextKind::Page, "p"), "storage.local.get", json!(["k"]));
+        let fx = call(&mut h, &id, 2, ctx(ContextKind::ExtensionPage, "p"), "storage.local.get", json!(["k"]));
         assert_eq!(reply_of(&fx, 2), Some(CrxResult::ok(json!({ "k": 1 }))));
     }
 
@@ -1951,15 +1950,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host(d.path());
         let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "optional_permissions": ["cookies"] }));
-        let fx = call(&mut h, &id, 1, ctx(ContextKind::Page, "p"), "permissions.request", json!([{ "permissions": ["cookies"] }]));
+        let fx = call(&mut h, &id, 1, ctx(ContextKind::ExtensionPage, "p"), "permissions.request", json!([{ "permissions": ["cookies"] }]));
         let ticket = fx.iter().find_map(|e| if let Effect::PermissionPrompt { ticket, lines, .. } = e { assert_eq!(lines, &vec![PermissionLine::Known("cookies")]); Some(*ticket) } else { None }).expect("a dialog");
         assert!(reply_of(&fx, 1).is_none(), "the call waits for the answer");
         // Before the grant the API is refused.
-        let fx2 = call(&mut h, &id, 2, ctx(ContextKind::Page, "p"), "permissions.contains", json!([{ "permissions": ["cookies"] }]));
+        let fx2 = call(&mut h, &id, 2, ctx(ContextKind::ExtensionPage, "p"), "permissions.contains", json!([{ "permissions": ["cookies"] }]));
         assert_eq!(reply_of(&fx2, 2), Some(CrxResult::ok(json!(false))));
         let fx = h.permission_answer(ticket, true);
         assert_eq!(reply_of(&fx, 1), Some(CrxResult::ok(json!(true))));
-        let fx2 = call(&mut h, &id, 3, ctx(ContextKind::Page, "p"), "permissions.contains", json!([{ "permissions": ["cookies"] }]));
+        let fx2 = call(&mut h, &id, 3, ctx(ContextKind::ExtensionPage, "p"), "permissions.contains", json!([{ "permissions": ["cookies"] }]));
         assert_eq!(reply_of(&fx2, 3), Some(CrxResult::ok(json!(true))));
         assert!(fx.iter().any(|e| matches!(e, Effect::Router(RouterAction::DeliverRunning { name, .. }) if name == "permissions.onAdded")));
     }
@@ -1969,7 +1968,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host(d.path());
         let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "optional_permissions": ["alarms"] }));
-        let fx = call(&mut h, &id, 1, ctx(ContextKind::Page, "p"), "permissions.request", json!([{ "permissions": ["alarms"] }]));
+        let fx = call(&mut h, &id, 1, ctx(ContextKind::ExtensionPage, "p"), "permissions.request", json!([{ "permissions": ["alarms"] }]));
         assert_eq!(reply_of(&fx, 1), Some(CrxResult::ok(json!(true))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::PermissionPrompt { .. })));
     }
@@ -1979,11 +1978,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host(d.path());
         let (id, _, _) = dev_ext(&mut h, d.path(), json!({}));
-        for (cid, kind) in [("w", ContextKind::Worker), ("p", ContextKind::Page)] {
+        for (cid, kind) in [("w", ContextKind::Worker), ("p", ContextKind::ExtensionPage)] {
             let fx = call(&mut h, &id, 0, ctx(kind, cid), "runtime.__openContext", json!([{}]));
             assert!(reply_of(&fx, 0).is_some());
         }
-        let fx = call(&mut h, &id, 10, ctx(ContextKind::Page, "p"), "runtime.sendMessage", json!([{ "hello": 1 }]));
+        let fx = call(&mut h, &id, 10, ctx(ContextKind::ExtensionPage, "p"), "runtime.sendMessage", json!([{ "hello": 1 }]));
         let token = fx.iter().find_map(|e| if let Effect::ToContext { context_id, name, args } = e { assert_eq!((context_id.as_str(), name.as_str()), ("w", "runtime.onMessage")); args[2].as_u64() } else { None }).expect("delivered to the worker");
         assert!(reply_of(&fx, 10).is_none());
         let fx = call(&mut h, &id, 11, ctx(ContextKind::Worker, "w"), "runtime.__reply", json!([token, { "handled": true, "hasListener": true, "response": { "pong": true } }]));

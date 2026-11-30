@@ -485,7 +485,7 @@ mod tests {
     }
 
     fn call(h: &mut ExtensionHost, id: &str, ctx: &str, method: &str, args: Value) -> Vec<Effect> {
-        let c = Call { id: 1, extension_id: id.into(), context: ApiContext { kind: ContextKind::Worker, id: ctx.into(), url: String::new() }, method: json!(method), args };
+        let c = Call { id: 1, extension_id: id.into(), context: ApiContext::new(ContextKind::Worker, ctx, ""), method: json!(method), args };
         h.call(c, &Tabs)
     }
     fn result(fx: &[Effect]) -> CrxResult {

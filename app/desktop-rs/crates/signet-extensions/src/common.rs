@@ -47,25 +47,26 @@ impl CrxResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ContextKind {
-    Worker,
-    Page,
-}
+pub use crate::context_kind::{ContextKind, PageType};
 
 /// The exact context that called (a worker run, or one page): several can exist for one extension.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ApiContext {
     pub kind: ContextKind,
+    /// What an extension page is used for, when the app knows (popup, options...). None: the host works it out.
+    pub page_type: Option<PageType>,
     /// Unique while the context lives (`worker-<n>`, `page-<n>`).
     pub id: String,
     pub url: String,
 }
 
 impl ApiContext {
+    pub fn new(kind: ContextKind, id: &str, url: &str) -> Self {
+        ApiContext { kind, page_type: None, id: id.into(), url: url.into() }
+    }
     /// Context used when a caller does not give one (tests, internal calls).
     pub fn unknown() -> Self {
-        ApiContext { kind: ContextKind::Worker, id: "worker-unknown".into(), url: String::new() }
+        ApiContext::new(ContextKind::Worker, "worker-unknown", "")
     }
 }
 

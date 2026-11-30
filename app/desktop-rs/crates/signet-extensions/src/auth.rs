@@ -253,7 +253,7 @@ mod tests {
         json!({ "authCredentials": { "username": "u", "password": "p" } })
     }
     fn ctx(kind: ContextKind, id: &str) -> ApiContext {
-        ApiContext { kind, id: id.into(), url: format!("chrome-extension://{A}/{id}.html") }
+        ApiContext::new(kind, id, &format!("chrome-extension://{A}/{id}.html"))
     }
     fn make(responder: Option<&str>) -> (ProxyAuthBroker, Arc<Outbox>) {
         let out = Arc::new(Outbox::new());
@@ -296,7 +296,7 @@ mod tests {
     fn an_empty_answer_first_does_not_cancel_credentials_of_the_other_win() {
         let (mut b, _) = make(Some(A));
         let worker = ctx(ContextKind::Worker, "worker-1");
-        let page = ctx(ContextKind::Page, "page-7");
+        let page = ctx(ContextKind::ExtensionPage, "page-7");
         b.set_listeners(A, &worker, 1);
         b.set_listeners(A, &page, 1);
         let key = key_of(b.handle(&challenge(89), 0));
@@ -311,7 +311,7 @@ mod tests {
     fn cancels_once_everybody_answered_without_credentials_saying_why() {
         let (mut b, _) = make(Some(A));
         let worker = ctx(ContextKind::Worker, "worker-1");
-        let page = ctx(ContextKind::Page, "page-7");
+        let page = ctx(ContextKind::ExtensionPage, "page-7");
         b.set_listeners(A, &worker, 1);
         b.set_listeners(A, &page, 1);
         let k1 = key_of(b.handle(&challenge(89), 0));
@@ -326,7 +326,7 @@ mod tests {
     fn a_context_that_goes_away_stops_being_waited_for() {
         let (mut b, _) = make(Some(A));
         let worker = ctx(ContextKind::Worker, "worker-1");
-        let popup = ctx(ContextKind::Page, "page-9");
+        let popup = ctx(ContextKind::ExtensionPage, "page-9");
         b.set_listeners(A, &worker, 1);
         b.set_listeners(A, &popup, 1);
         let key = key_of(b.handle(&challenge(89), 0));
