@@ -90,6 +90,38 @@ test('connect: messages posted right after connect() are queued and flushed (the
   assert.deepStrictEqual(got, [[{ hi: 1 }, true]])
 })
 
+test('tabs.connect: a port to a tab, queued messages, argument forms and a failed connect', async () => {
+  const { chrome, bridge } = bind({ permissions: ['tabs'] }, { responders: { 'tabs.connect': () => 52 } })
+  const port = chrome.tabs.connect(7, { name: 'tabport', frameId: 2 })
+  assert.strictEqual(port.name, 'tabport')
+  port.postMessage({ n: 1 })
+  await tick()
+  await tick()
+  assert.deepStrictEqual(bridge.calls.filter((c) => c.method === 'tabs.connect').map((c) => c.args), [[7, { name: 'tabport', frameId: 2 }]])
+  assert.deepStrictEqual(bridge.calls.filter((c) => c.method === 'runtime.__portPost').map((c) => c.args), [[52, { n: 1 }]])
+  const got = []
+  port.onMessage.addListener((m) => got.push(m))
+  bridge.emit('port.onMessage:52', ['back'])
+  assert.deepStrictEqual(got, ['back'])
+  chrome.tabs.connect(7)
+  assert.deepStrictEqual(bridge.calls.filter((c) => c.method === 'tabs.connect').pop().args, [7, {}])
+  assert.throws(() => chrome.tabs.connect('x'), /Error in invocation of tabs\.connect/)
+  assert.throws(() => chrome.tabs.connect(), /Error in invocation of tabs\.connect/)
+  const failing = bind({ permissions: ['tabs'] }, { responders: { 'tabs.connect': () => ({ error: 'No tab with id: 9.' }) } })
+  const p = failing.chrome.tabs.connect(9)
+  const seen = await new Promise((resolve) => p.onDisconnect.addListener(() => resolve(failing.chrome.runtime.lastError && failing.chrome.runtime.lastError.message)))
+  assert.strictEqual(seen, 'No tab with id: 9.')
+})
+
+test('tabs.onUpdated and windows events accept their filters and report them to the host', () => {
+  const { chrome, bridge } = bind({ permissions: ['tabs'] }, { config: { reportListeners: true } })
+  chrome.tabs.onUpdated.addListener(() => {}, { urls: ['*://a.test/*'], properties: ['status'], tabId: 3, windowId: 1 })
+  chrome.windows.onRemoved.addListener(() => {}, { windowTypes: ['normal'] })
+  const listens = bridge.calls.filter((c) => c.method === '__listen').map((c) => [c.args[0].event, c.args[0].filter])
+  assert.deepStrictEqual(listens, [['tabs.onUpdated', { urls: ['*://a.test/*'], properties: ['status'], tabId: 3, windowId: 1 }], ['windows.onRemoved', { windowTypes: ['normal'] }]])
+  assert.throws(() => chrome.tabs.onUpdated.addListener(() => {}, { tabId: 'x' }), /No matching signature/)
+})
+
 test('connect argument forms', async () => {
   const { chrome, bridge } = bind({}, { responders: { 'runtime.connect': () => 1 } })
   chrome.runtime.connect()

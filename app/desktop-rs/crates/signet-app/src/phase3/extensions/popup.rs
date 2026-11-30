@@ -155,8 +155,11 @@ impl Core {
         if alive == Some(false) {
             self.ext_close_popup();
         }
-        let active = self.active_tab_id();
-        let changed = self.phase3.extensions.rt.as_ref().is_some_and(|r| r.popup.is_some() && r.last_active != active && r.last_active.is_some());
+        // The event diff saw another tab become the active one since the last look.
+        let changed = self.phase3.extensions.rt.as_mut().is_some_and(|r| {
+            let switched = r.track.take_active_changed();
+            r.popup.is_some() && switched
+        });
         if changed {
             self.ext_close_popup();
         }

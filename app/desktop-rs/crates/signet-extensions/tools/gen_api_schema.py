@@ -229,6 +229,15 @@ def json_namespace(n):
         if n.get(k):
             ns[k] = True
     ns['_platforms'] = n.get('platforms')
+    # `tabs.onUpdated` takes a `tabs.UpdateFilter` (Chromium declares it in code, not in the schema).
+    on_updated = ns['events'].get('onUpdated') if n['namespace'] == 'tabs' else None
+    if on_updated is not None and 'filters' not in on_updated:
+        on_updated['filters'] = [
+            {'name': 'urls', 'type': 'array', 'items': {'type': 'string'}},
+            {'name': 'properties', 'type': 'array', 'items': {'type': 'string'}},
+            {'name': 'tabId', 'type': 'integer'},
+            {'name': 'windowId', 'type': 'integer'},
+        ]
     return ns
 
 

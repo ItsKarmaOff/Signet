@@ -21,6 +21,7 @@ mod dialogs;
 mod effects;
 mod events;
 mod files;
+mod ops_tabs;
 mod popup;
 mod scripting;
 mod shared;
@@ -50,18 +51,6 @@ pub(super) struct ReplyTo {
     pub msg_id: String,
 }
 
-/// A tab as it was at the last tick, to find what changed.
-#[derive(Clone, PartialEq, Default)]
-pub(super) struct TabSig {
-    pub url: String,
-    pub title: String,
-    pub favicon: Option<String>,
-    pub loading: bool,
-    pub audible: bool,
-    pub muted: bool,
-    pub pinned: bool,
-}
-
 pub(super) struct Runtime {
     pub shared: Arc<Shared>,
     /// Background view of each extension.
@@ -78,8 +67,8 @@ pub(super) struct Runtime {
     pub relay: ActionRelay,
     /// Fallback anchors for popups: the last place each button was clicked.
     pub anchors: HashMap<String, signet_core::types::Rect>,
-    pub tabs: Option<HashMap<String, TabSig>>,
-    pub last_active: Option<String>,
+    /// Tab, group and window facts the model does not keep, and the last state the events were computed from.
+    pub track: ops_tabs::Track,
     pub states: ExtensionActionStates,
     /// Offscreen documents: view to (extension, page id) and views that failed.
     pub offscreen: HashMap<ViewId, String>,
@@ -102,6 +91,13 @@ pub struct State {
     pub(super) dl_passed: std::collections::HashSet<u32>,
 }
 
+impl State {
+    /// An extension set `autoDiscardable: false` on the tab: it is never put to sleep by itself.
+    pub fn keeps_awake(&self, tab_id: &str) -> bool {
+        self.rt.as_ref().is_some_and(|r| r.track.no_discard(tab_id))
+    }
+}
+
 /// Called once after the browser core exists and the web layer is initialized.
 pub(super) fn startup(core: &mut Core) {
     let mut cfg = HostConfig::new(core.data_dir.clone());
@@ -122,8 +118,7 @@ pub(super) fn startup(core: &mut Core) {
         popup: None,
         relay: ActionRelay::new(),
         anchors: HashMap::new(),
-        tabs: None,
-        last_active: None,
+        track: Default::default(),
         states: Default::default(),
         offscreen: HashMap::new(),
         command_keys: Vec::new(),

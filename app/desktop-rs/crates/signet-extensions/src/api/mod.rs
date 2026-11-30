@@ -21,6 +21,7 @@ pub mod browser;
 pub mod errors;
 pub mod listeners;
 pub mod schema;
+pub mod tab_diff;
 pub mod tab_events;
 pub mod tab_ops;
 pub mod tab_query;

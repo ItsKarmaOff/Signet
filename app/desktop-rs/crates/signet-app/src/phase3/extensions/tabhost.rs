@@ -8,10 +8,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
-use signet_extensions::tabs::{TabHost, TabInfo};
+use signet_extensions::tabs::{GroupInfo, TabHost, TabInfo, WindowInfo, ZoomSettings};
 use signet_web::{FrameTarget, ViewId, WebView};
 
 use super::bridge::tab_number;
+use super::ops_tabs::group_number;
 use crate::browser::Core;
 
 /// What a call asked the browser to do through the `TabHost`.
@@ -31,6 +32,12 @@ pub struct SnapHost {
     /// Tab number to the Signet tab id.
     pub core_ids: HashMap<i64, String>,
     pub actions: Mutex<Vec<HostAction>>,
+    /// Space the tabs belong to (switching space swaps the whole list).
+    pub space: String,
+    pub windows: Vec<WindowInfo>,
+    pub groups: Vec<GroupInfo>,
+    /// Group number to the Signet group id.
+    pub group_core: HashMap<i64, String>,
     css: AtomicU64,
 }
 
@@ -44,11 +51,15 @@ impl SnapHost {
 pub fn snapshot(core: &Core, dirs: HashMap<String, PathBuf>) -> SnapHost {
     let state = core.state();
     let active = core.active_tab_id();
-    let mut host = SnapHost { dirs, ..Default::default() };
+    let track = core.phase3.extensions.rt.as_ref().map(|r| &r.track);
+    let default_zoom = f64::from(state.settings.default_zoom.unwrap_or(100)) / 100.0;
+    let mut host = SnapHost { dirs, space: state.active_space_id.clone(), ..Default::default() };
     for (index, id) in signet_core::model::tab_ids_in_order(state).iter().enumerate() {
         let Some(tab) = state.tabs.get(id) else { continue };
         let number = tab_number(id);
-        let pinned = signet_core::model::locate::locate(state, id).is_some_and(|l| l.zone != signet_core::types::Zone::Today);
+        let location = signet_core::model::locate::locate(state, id);
+        let pinned = location.as_ref().is_some_and(|l| l.zone != signet_core::types::Zone::Today);
+        let group = location.as_ref().and_then(|l| l.item.group().map(group_number));
         let is_active = active.as_deref() == Some(id.as_str());
         if let Some(v) = core.views.view_of(id) {
             host.views.insert(number, v.id());
@@ -58,6 +69,8 @@ pub fn snapshot(core: &Core, dirs: HashMap<String, PathBuf>) -> SnapHost {
             host.active = Some(number);
         }
         let bounds = core.views.view_of(id).map(|v| v.bounds());
+        let opener = track.and_then(|t| t.opener_of(id, state)).map(|o| tab_number(&o));
+        let (mode, scope) = track.and_then(|t| t.zoom_mode(id)).unwrap_or(("automatic".into(), "per-origin".into()));
         host.tabs.push(TabInfo {
             id: number,
             window_id: 1,
@@ -72,18 +85,48 @@ pub fn snapshot(core: &Core, dirs: HashMap<String, PathBuf>) -> SnapHost {
             loading: tab.loading,
             audible: tab.audible,
             muted: tab.muted,
-            discarded: !tab.loaded,
+            // The active tab always has a view, even in the instant before it is created.
+            discarded: !tab.loaded && !is_active,
             width: bounds.map(|b| b.width as i64).unwrap_or(0),
             height: bounds.map(|b| b.height as i64).unwrap_or(0),
-            group_id: -1,
-            opener_tab_id: None,
+            group_id: group.unwrap_or(-1),
+            opener_tab_id: opener,
+            auto_discardable: !track.is_some_and(|t| t.no_discard(id)),
+            pending_url: None,
+            last_accessed: (tab.last_active > 0).then_some(tab.last_active as f64),
+            can_go_back: tab.can_go_back,
+            can_go_forward: tab.can_go_forward,
+            zoom: tab.zoom.map(|z| f64::from(z) / 100.0),
+            zoom_settings: ZoomSettings { mode, scope, default_zoom_factor: default_zoom },
+        });
+    }
+    let space = signet_core::model::locate::active_space(state);
+    for (gid, header) in space.groups.iter().flatten() {
+        let number = group_number(gid);
+        host.group_core.insert(number, gid.clone());
+        host.groups.push(GroupInfo { id: number, window_id: 1, title: header.name.clone(), color: signet_extensions::api::tab_ops::color_of_hue(header.hue).into(), collapsed: !header.open });
+    }
+    if let Some(w) = &core.win {
+        let state_name = if w.fullscreen { "fullscreen" } else { track.map_or("normal", |t| t.window_state()) };
+        host.windows.push(WindowInfo {
+            id: 1,
+            focused: w.active,
+            incognito: false,
+            kind: "normal".into(),
+            state: state_name.into(),
+            always_on_top: false,
+            left: Some(w.origin.0 as i64),
+            top: Some(w.origin.1 as i64),
+            width: Some(w.size.0 as i64),
+            height: Some(w.size.1 as i64),
         });
     }
     host
 }
 
-fn window_json() -> Value {
-    json!({ "id": 1, "focused": true, "incognito": false, "type": "normal", "state": "normal", "alwaysOnTop": false })
+/// The window as `windows.Window` (the host fills in `tabs` when asked).
+fn window_json(host: &SnapHost) -> Value {
+    host.windows.first().map(|w| w.to_json(None)).unwrap_or_else(|| json!({ "id": 1, "focused": true, "incognito": false, "type": "normal", "state": "normal", "alwaysOnTop": false }))
 }
 
 impl TabHost for SnapHost {
@@ -115,11 +158,19 @@ impl TabHost for SnapHost {
         if let Ok(mut a) = self.actions.lock() {
             a.push(HostAction::Activate(id));
         }
-        Some(window_json())
+        Some(window_json(self))
     }
 
     fn all_tab_ids(&self) -> Vec<i64> {
         self.tabs.iter().map(|t| t.id).collect()
+    }
+
+    fn windows(&self) -> Vec<WindowInfo> {
+        self.windows.clone()
+    }
+
+    fn groups(&self) -> Vec<GroupInfo> {
+        self.groups.clone()
     }
 
     fn read_extension_file(&self, extension_id: &str, file: &str) -> Result<String, String> {

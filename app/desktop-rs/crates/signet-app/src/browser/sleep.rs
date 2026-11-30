@@ -51,6 +51,7 @@ impl Core {
             && !tab.audible
             && !tab.loading
             && !self.phase3.keeps_awake(id)
+            && !self.phase3.extensions.keeps_awake(id)
             && !self.devtools_open(id)
             && !self.pip_owns(id)
     }
