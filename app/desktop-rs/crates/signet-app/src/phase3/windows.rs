@@ -1043,6 +1043,18 @@ pub(super) fn quit(core: &mut Core) {
     }
 }
 
+impl Core {
+    /// Private windows for the extension cookie stores: (session id, its tab ids).
+    pub(crate) fn private_sessions(&self) -> Vec<(String, Vec<String>)> {
+        self.phase3
+            .windows
+            .wins
+            .values()
+            .filter_map(|a| if let Kind::Private(p) = &a.kind { Some((p.session.clone(), p.tabs.clone())) } else { None })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

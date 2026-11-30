@@ -429,6 +429,47 @@ impl Tree {
     }
 }
 
+/// Events for the changes between two states of the tree (edits made outside the extension API): created, removed, changed
+/// and moved items, in that order.
+pub fn diff(old: &Tree, new: &Tree) -> Vec<(String, Vec<Value>)> {
+    fn flat<'a>(list: &'a [Item], parent: &str, out: &mut Vec<(&'a Item, String, usize)>) {
+        for (i, it) in list.iter().enumerate() {
+            out.push((it, parent.to_string(), i));
+            flat(it.children(), it.id(), out);
+        }
+    }
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    flat(&old.bar, BAR, &mut a);
+    flat(&new.bar, BAR, &mut b);
+    let mut ev = Vec::new();
+    for (it, p, i) in &b {
+        if !a.iter().any(|(o, _, _)| o.id() == it.id()) {
+            ev.push(("bookmarks.onCreated".to_string(), vec![json!(it.id()), node_json(it, p, *i, false)]));
+        }
+    }
+    for (it, p, i) in &a {
+        if !b.iter().any(|(n, _, _)| n.id() == it.id()) {
+            ev.push(("bookmarks.onRemoved".to_string(), vec![json!(it.id()), json!({ "parentId": p, "index": i, "node": node_json(it, p, *i, false) })]));
+        }
+    }
+    for (n, np, ni) in &b {
+        let Some((o, op, oi)) = a.iter().find(|(o, _, _)| o.id() == n.id()) else { continue };
+        let url = |x: &Item| if let Item::Link { url, .. } = x { Some(url.clone()) } else { None };
+        if o.title() != n.title() || url(o) != url(n) {
+            let mut info = serde_json::Map::new();
+            info.insert("title".into(), json!(n.title()));
+            if let Some(u) = url(n) {
+                info.insert("url".into(), json!(u));
+            }
+            ev.push(("bookmarks.onChanged".to_string(), vec![json!(n.id()), Value::Object(info)]));
+        }
+        if np != op || ni != oi {
+            ev.push(("bookmarks.onMoved".to_string(), vec![json!(n.id()), json!({ "parentId": np, "index": ni, "oldParentId": op, "oldIndex": oi })]));
+        }
+    }
+    ev
+}
+
 fn id_arg(method: &str, args: &[Value]) -> ApiResult<String> {
     match args.first() {
         Some(Value::String(s)) => Ok(s.clone()),
@@ -544,6 +585,21 @@ mod tests {
         assert_eq!(r[0]["id"], json!("c"));
         assert_eq!(r.as_array().map(|a| a.len()), Some(2));
         assert!(run(&mut t, "bookmarks.getRecent", json!([0])).is_err());
+    }
+
+    #[test]
+    fn diff_reports_outside_edits() {
+        let old = sample();
+        let mut new = sample();
+        run(&mut new, "bookmarks.update", json!(["a", { "title": "Renamed" }])).unwrap();
+        run(&mut new, "bookmarks.remove", json!(["c"])).unwrap();
+        run(&mut new, "bookmarks.create", json!([{ "title": "N", "url": "https://n.com" }])).unwrap();
+        let names: Vec<_> = diff(&old, &new).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec!["bookmarks.onCreated", "bookmarks.onRemoved", "bookmarks.onChanged"]);
+        assert!(diff(&old, &old).is_empty());
+        let mut moved = sample();
+        run(&mut moved, "bookmarks.move", json!(["c", { "index": 0 }])).unwrap();
+        assert!(diff(&old, &moved).iter().any(|(n, _)| n == "bookmarks.onMoved"));
     }
 
     #[test]

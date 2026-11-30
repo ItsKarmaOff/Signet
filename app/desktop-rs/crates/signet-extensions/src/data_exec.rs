@@ -128,6 +128,23 @@ fn exec_sessions(method: &str, args: &[Value], app: &mut dyn AppData, now_ms: f6
     }
 }
 
+/// Events for the changes between two states of the history (visits made while browsing): `onVisited` for a new or
+/// revisited page, `onVisitRemoved` for pages gone (all of them when the list was emptied).
+pub fn diff_history(old: &[HistoryRec], new: &[HistoryRec]) -> Events {
+    let mut ev = Events::new();
+    for n in new {
+        if !old.iter().any(|o| o.url == n.url && o.last_visit == n.last_visit && o.visits == n.visits) {
+            ev.push(("history.onVisited".to_string(), vec![n.to_item()]));
+        }
+    }
+    let gone: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.url == o.url)).map(|o| o.url.clone()).collect();
+    if !gone.is_empty() {
+        let all = new.is_empty();
+        ev.push(("history.onVisitRemoved".to_string(), vec![history::removed_payload(all, &gone)]));
+    }
+    ev
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +243,18 @@ mod tests {
         assert!(exec("sessions.restore", &[json!("closed-1")], &mut m, 0.0).is_err());
         let (r, _) = exec("sessions.getRecentlyClosed", &[json!({ "maxResults": 1 })], &mut m, 0.0).unwrap();
         assert_eq!(r.as_array().map(|a| a.len()), Some(1));
+    }
+
+    #[test]
+    fn history_diff() {
+        let rec = |u: &str, v: u32, t: f64| HistoryRec { url: u.into(), visits: v, last_visit: t, ..Default::default() };
+        let ev = diff_history(&[rec("a", 1, 1.0), rec("b", 1, 1.0)], &[rec("a", 2, 5.0), rec("c", 1, 6.0)]);
+        assert_eq!(ev[0].0, "history.onVisited");
+        assert_eq!(ev[1].0, "history.onVisited");
+        assert_eq!(ev[2].0, "history.onVisitRemoved");
+        assert_eq!(ev[2].1[0]["urls"], json!(["b"]));
+        assert!(diff_history(&[rec("a", 1, 1.0)], &[rec("a", 1, 1.0)]).is_empty());
+        assert_eq!(diff_history(&[rec("a", 1, 1.0)], &[])[0].1[0]["allHistory"], json!(true));
     }
 
     #[test]

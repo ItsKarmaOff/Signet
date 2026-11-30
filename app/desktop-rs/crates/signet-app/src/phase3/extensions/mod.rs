@@ -16,6 +16,7 @@
 mod api;
 mod bridge;
 mod ctx;
+mod data;
 mod dialogs;
 mod effects;
 mod events;

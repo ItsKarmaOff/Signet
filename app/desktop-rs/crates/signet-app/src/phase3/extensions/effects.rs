@@ -192,6 +192,9 @@ impl Core {
                 shared.host().offscreen_page_closed(page_id);
             }
             Effect::TabAction { call_id, extension_id, method, args } => {
+                if super::data::handles(&method) {
+                    return self.ext_data_action(&shared, call_id, &method, args);
+                }
                 let result = self.ext_tab_action(&shared, &extension_id, &method, &args);
                 return shared.host().tab_action_done(call_id, result);
             }

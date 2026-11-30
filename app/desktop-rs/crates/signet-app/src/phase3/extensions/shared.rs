@@ -19,6 +19,8 @@ pub enum Inbox {
     RemoveConfirmed(String),
     StoreUninstall { call_id: u64, id: String, allowed: bool },
     Unpacked(Option<std::path::PathBuf>),
+    /// A data call finished (cookies, browsing data) and/or events to raise.
+    Data { call: Option<(u64, Result<serde_json::Value, String>)>, events: Vec<(String, Vec<serde_json::Value>)> },
 }
 
 type Listener = Arc<dyn Fn() + Send + Sync>;

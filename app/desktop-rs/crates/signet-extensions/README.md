@@ -125,6 +125,26 @@ Known limitations of this strategy (Electron had them partly, others are new):
 | `webnavigation` | new (`chrome.webNavigation`: frames, `UrlFilter`, events, `getFrame`, `getAllFrames`) | 6 |
 | `downloads` | new (`chrome.downloads`: items, `search`, calls, events, `onDeterminingFilename`) | 10 |
 | `host/web.rs` | new (`impl ExtensionHost` for the three APIs: `web_request_stage`, `nav_event`, `download_created`...) | 7 |
+| `host/data_calls` | new: registration, permission checks and event delivery of the data namespaces below | 6 |
+| `datacommon` | new: Chrome style argument errors | 2 |
+| `cookies` | new: `chrome.cookies` (matching, `set` rules, `Cookie` shape, jar diff for `onChanged`) | 8 |
+| `browsing_data` | new: `chrome.browsingData` (options, data types, `settings()`, removal plan) | 8 |
+| `content_settings` | new: `chrome.contentSettings` (value sets, patterns, precedence, scopes, persistence) | 6 |
+| `history` | new: `chrome.history` and `chrome.topSites` over Signet's per URL history | 7 |
+| `bookmarks` | new: `chrome.bookmarks` (Chrome shaped tree over the active space, diff for outside edits) | 9 |
+| `sessions` | new: `chrome.sessions` and `chrome.search` | 4 |
+| `reading_list` | new: `chrome.readingList` (own list in `extension-reading-list.json`) | 2 |
+| `data_exec` | new: runs history, topSites, bookmarks, sessions and search calls over the app's `AppData` | 6 |
+
+Data APIs (cookies, browsingData, contentSettings, history, bookmarks, topSites, sessions, search, readingList). Calls that
+need the browser's data leave the host as `Effect::TabAction` (same method name); the app answers synchronously through
+`data_exec::exec` or, for cookies and browsing data (CEF is asynchronous), later through `tab_action_done`. Events come
+back through `ExtensionHost::data_events`. Known gaps: no `partitionKey` (CEF cookies have none), `cookies.onChanged` is
+derived from a 2 s diff of the jar plus the changes made through the API, `history.getVisits` reports only the last visit
+(Signet keeps no visit list), `sessions.restore` reopens only the newest closed tab and `getDevices` is empty, bookmarks
+cover the active space only and have no dates, `contentSettings` rules are stored and exposed through
+`ExtensionHost::content_setting` but are not enforced by CEF yet, `browsingData` does not remove passwords, form data
+or plugin data and clears web storage only for origins known from history or named by the call.
 
 Not ported one to one: `extension-apis-install.test.ts` (262 lines) tested the Electron specific "frozen chrome" dance; the
 new installer is covered by `tests/js_smoke.rs` (Node, real Rust generated config). `electron-chrome-extensions` behaviour

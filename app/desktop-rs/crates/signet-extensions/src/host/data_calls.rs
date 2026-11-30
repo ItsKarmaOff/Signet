@@ -183,6 +183,11 @@ impl ExtensionHost {
         self.pumped()
     }
 
+    /// Does a loaded extension hold `permission` (the app polls the jar, history or bookmarks only when one does)?
+    pub fn has_holder(&self, permission: &str) -> bool {
+        !self.holders_of(permission).is_empty()
+    }
+
     /// Which extensions can see cookie changes at all (the app polls the jar only when one does).
     pub fn wants_cookie_changes(&self) -> bool {
         !self.holders_of("cookies").is_empty()

@@ -275,9 +275,18 @@ impl Core {
                     }
                 }
                 Inbox::Unpacked(None) => vec![],
+                Inbox::Data { call, events } => {
+                    let mut host = shared.host();
+                    let mut fx = host.data_events(events);
+                    if let Some((id, result)) = call {
+                        fx.extend(host.tab_action_done(id, result));
+                    }
+                    fx
+                }
             };
             self.ext_apply(fx);
         }
+        self.ext_data_poll(&shared);
         self.ext_start_waiting(&shared);
         self.ext_after_contexts(&shared);
         self.ext_expire_wakes(&shared);

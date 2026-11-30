@@ -13,6 +13,7 @@ mod media;
 #[cfg(target_os = "macos")]
 pub mod mac;
 mod cors_proxy;
+mod cookies;
 mod platform;
 mod profile;
 mod runtime;
@@ -33,6 +34,7 @@ pub mod keys_linux;
 pub mod gpui_pump;
 
 pub use app::BRIDGE_FUNCTION;
+pub use cookies::{list_cookies, remove_cookies, set_cookie, RawCookie};
 pub use profile::{
     clear_profile_cache, clear_profile_data, delete_cookies, drop_profile, prewarm_profile, set_spellcheck,
 };
