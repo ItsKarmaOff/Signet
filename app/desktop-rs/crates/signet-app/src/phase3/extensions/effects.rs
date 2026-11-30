@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use signet_core::api::UiEvent;
 use signet_core::ids::now_ms;
 use signet_core::model::OpenOptions;
+use signet_extensions::api::browser::BrowserOp;
 use signet_extensions::common::CrxResult;
 use signet_extensions::host::Effect;
 use signet_extensions::manifest::{BackgroundEntry, Manifest};
@@ -15,7 +16,7 @@ use signet_extensions::notifications::NotifEffect;
 use signet_extensions::permissions::PermissionLine;
 use signet_extensions::router::RouterAction;
 use signet_extensions::settings::Apply;
-use signet_web::{FrameTarget, ProfileKind, ViewId, WebView};
+use signet_web::{FrameTarget, ImageFormat, ProfileKind, ScreenshotOptions, ViewId, WebView};
 
 use super::bridge::{background_url, ctx_js, event_js, hub_js, reply_js};
 use super::ctx::{Ctx, Kind};
@@ -191,12 +192,16 @@ impl Core {
                 }
                 shared.host().offscreen_page_closed(page_id);
             }
-            Effect::TabAction { call_id, extension_id, method, args } => {
-                if super::data::handles(&method) {
-                    return self.ext_data_action(&shared, call_id, &method, args);
-                }
-                let result = self.ext_tab_action(&shared, &extension_id, &method, &args);
-                return shared.host().tab_action_done(call_id, result);
+            Effect::Browser { call_id, extension_id, op } => {
+                return match op {
+                    BrowserOp::Data { method, args } => self.ext_data_action(&shared, call_id, &method, args),
+                    BrowserOp::CaptureVisibleTab { tab_id, format, quality } => self.ext_capture(&shared, call_id, tab_id, &format, quality),
+                    BrowserOp::DetectLanguage { tab_id } => self.ext_detect_language(&shared, call_id, tab_id),
+                    op => {
+                        let result = self.ext_browser_op(&shared, &extension_id, op);
+                        shared.host().browser_done(call_id, result)
+                    }
+                };
             }
             Effect::Scripting { call_id, job } => return self.ext_scripting(&shared, call_id, *job),
             Effect::OpenOptions { extension_id } => self.ext_open_options(&shared, &extension_id),
@@ -534,92 +539,81 @@ impl Core {
         });
     }
 
-    // ------------------------------------------------------------------ tabs
+    // ------------------------------------------------------------------ browser operations
 
-    /// `tabs.*` calls that need the browser.
-    fn ext_tab_action(&mut self, shared: &Arc<Shared>, ext: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+    /// The tab a call targets: the given id, or the active tab.
+    fn ext_resolve_tab(snap: &super::tabhost::SnapHost, id: Option<i64>) -> Result<String, String> {
+        match id {
+            Some(n) => snap.core_ids.get(&n).cloned().ok_or_else(|| format!("No tab with id: {n}.")),
+            None => snap.active.and_then(|n| snap.core_ids.get(&n).cloned()).ok_or_else(|| "No tab found.".to_string()),
+        }
+    }
+
+    /// `chrome.tabs` operations the engine answers at once.
+    fn ext_browser_op(&mut self, shared: &Arc<Shared>, _ext: &str, op: BrowserOp) -> Result<Value, String> {
         let dirs = shared.loaded.read().map(|m| m.iter().map(|(k, v)| (k.clone(), v.dir.clone())).collect()).unwrap_or_default();
         let snap = snapshot(self, dirs);
-        let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
-        // The tab a call targets: the first argument when it is a number, else the active tab.
-        let target = |a: &Value| -> Option<String> { a.as_i64().and_then(|n| snap.core_ids.get(&n).cloned()).or_else(|| snap.active.and_then(|n| snap.core_ids.get(&n).cloned())) };
         let tab_json = |core_id: &str, snap: &super::tabhost::SnapHost| snap.tabs.iter().find(|t| snap.core_ids.get(&t.id).is_some_and(|c| c == core_id)).map(|t| t.to_chrome_tab(true)).unwrap_or(Value::Null);
-        match method {
-            "tabs.create" => {
-                let p = arg(0);
-                let url = p.get("url").and_then(|u| u.as_str()).unwrap_or("about:blank").to_string();
-                let url = if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") { url } else { format!("chrome-extension://{ext}/{}", url.trim_start_matches('/')) };
-                let activate = p.get("active").and_then(|a| a.as_bool()).unwrap_or(true);
-                let id = self.open_tab(&url, OpenOptions { activate, after_tab_id: None, opener_id: None });
-                if p.get("pinned").and_then(|a| a.as_bool()) == Some(true) {
+        match op {
+            BrowserOp::CreateTab { url, active, pinned } => {
+                let id = self.open_tab(url.as_deref().unwrap_or("about:blank"), OpenOptions { activate: active, after_tab_id: None, opener_id: None });
+                if pinned {
                     self.pin_toggle(&id);
                 }
                 let after = snapshot(self, std::collections::HashMap::new());
                 Ok(tab_json(&id, &after))
             }
-            "tabs.update" => {
-                let (first, props) = if arg(0).is_object() { (Value::Null, arg(0)) } else { (arg(0), arg(1)) };
-                let id = target(&first).ok_or_else(|| "No tab with the given id.".to_string())?;
-                if let Some(url) = props.get("url").and_then(|u| u.as_str()) {
-                    self.load_url(&id, url, false);
+            BrowserOp::UpdateTab { tab_id, url, muted, pinned, active } => {
+                let id = Self::ext_resolve_tab(&snap, tab_id)?;
+                if let Some(url) = url {
+                    self.load_url(&id, &url, false);
                 }
-                if let Some(muted) = props.get("muted").and_then(|m| m.as_bool())
+                if let Some(muted) = muted
                     && self.state().tabs.get(&id).is_some_and(|t| t.muted != muted)
                 {
                     self.toggle_mute(&id);
                 }
-                if let Some(pinned) = props.get("pinned").and_then(|m| m.as_bool())
+                if let Some(pinned) = pinned
                     && snap.tabs.iter().any(|t| snap.core_ids.get(&t.id) == Some(&id) && t.pinned != pinned)
                 {
                     self.pin_toggle(&id);
                 }
-                if props.get("active").and_then(|a| a.as_bool()) == Some(true) {
+                if active == Some(true) {
                     self.activate_tab(&id);
                 }
                 let after = snapshot(self, std::collections::HashMap::new());
                 Ok(tab_json(&id, &after))
             }
-            "tabs.remove" => {
-                let ids: Vec<Value> = match arg(0) {
-                    Value::Array(a) => a,
-                    v => vec![v],
-                };
-                for v in ids {
-                    if let Some(id) = v.as_i64().and_then(|n| snap.core_ids.get(&n).cloned()) {
+            BrowserOp::RemoveTabs { ids } => {
+                for n in ids {
+                    if let Some(id) = snap.core_ids.get(&n).cloned() {
                         self.close_tab(&id);
                     }
                 }
                 Ok(Value::Null)
             }
-            "tabs.reload" => {
-                let id = target(&arg(0)).ok_or_else(|| "No tab with the given id.".to_string())?;
-                let bypass = arg(1).get("bypassCache").and_then(|b| b.as_bool()).unwrap_or(false) || arg(0).get("bypassCache").and_then(|b| b.as_bool()).unwrap_or(false);
-                self.reload_tab(Some(&id), bypass);
+            BrowserOp::ReloadTab { tab_id, bypass_cache } => {
+                let id = Self::ext_resolve_tab(&snap, tab_id)?;
+                self.reload_tab(Some(&id), bypass_cache);
                 Ok(Value::Null)
             }
-            "tabs.duplicate" => {
-                let id = target(&arg(0)).ok_or_else(|| "No tab with the given id.".to_string())?;
+            BrowserOp::DuplicateTab { tab_id } => {
+                let id = Self::ext_resolve_tab(&snap, tab_id)?;
                 self.duplicate_tab(&id);
                 Ok(Value::Null)
             }
-            "tabs.goBack" | "tabs.goForward" => {
-                let id = target(&arg(0)).ok_or_else(|| "No tab with the given id.".to_string())?;
-                if method == "tabs.goBack" { self.go_back(Some(&id)) } else { self.go_forward(Some(&id)) }
+            BrowserOp::GoBack { tab_id } => {
+                let id = Self::ext_resolve_tab(&snap, tab_id)?;
+                self.go_back(Some(&id));
                 Ok(Value::Null)
             }
-            "tabs.executeScript" => {
-                let (first, details) = if arg(0).is_object() { (Value::Null, arg(0)) } else { (arg(0), arg(1)) };
-                let id = target(&first).ok_or_else(|| "No tab with the given id.".to_string())?;
-                let code = match (details.get("code").and_then(|c| c.as_str()), details.get("file").and_then(|f| f.as_str())) {
-                    (Some(c), _) => c.to_string(),
-                    (None, Some(f)) => snap.read_extension_file_of(shared, ext, f)?,
-                    _ => return Err("Either code or file must be specified.".into()),
-                };
-                let view = self.views.view_of(&id).ok_or_else(|| "The tab is not loaded.".to_string())?;
-                view.execute_js(&code);
-                Ok(json!([Value::Null]))
+            BrowserOp::GoForward { tab_id } => {
+                let id = Self::ext_resolve_tab(&snap, tab_id)?;
+                self.go_forward(Some(&id));
+                Ok(Value::Null)
             }
-            other => Err(format!("{other} is not supported in Signet yet.")),
+            // Asynchronous operations and data calls have their own paths (see `Effect::Browser`).
+            BrowserOp::CaptureVisibleTab { .. } | BrowserOp::DetectLanguage { .. } | BrowserOp::Data { .. } => Err("Unexpected browser operation.".into()),
         }
         .inspect(|_| {
             for a in snap.take_actions() {
@@ -627,6 +621,38 @@ impl Core {
                 self.activate_tab(&id);
             }
         })
+    }
+
+    /// The loaded view of a tab number, or an error to answer with.
+    fn ext_view_of(&mut self, shared: &Arc<Shared>, tab_id: i64) -> Option<WebView> {
+        let dirs = shared.loaded.read().map(|m| m.iter().map(|(k, v)| (k.clone(), v.dir.clone())).collect()).unwrap_or_default();
+        snapshot(self, dirs).views.get(&tab_id).and_then(|v| WebView::from_id(*v))
+    }
+
+    /// `tabs.captureVisibleTab`: a DevTools screenshot, answered through the inbox when the engine is done.
+    fn ext_capture(&mut self, shared: &Arc<Shared>, call_id: u64, tab_id: i64, format: &str, quality: i64) -> Vec<Effect> {
+        let Some(view) = self.ext_view_of(shared, tab_id) else { return shared.host().browser_done(call_id, Err(format!("No tab with id: {tab_id}."))) };
+        let png = format == "png";
+        let opts = ScreenshotOptions { clip: None, format: if png { ImageFormat::Png } else { ImageFormat::Jpeg(quality.clamp(0, 100) as u8) }, scale: 1.0, capture_beyond_viewport: false };
+        let s = shared.clone();
+        view.capture_screenshot(&opts, move |r| {
+            use base64::Engine;
+            let result = r.map(|bytes| json!(format!("data:image/{};base64,{}", if png { "png" } else { "jpeg" }, base64::engine::general_purpose::STANDARD.encode(bytes))));
+            s.push(Inbox::Data { call: Some((call_id, result)), events: vec![] });
+        });
+        vec![]
+    }
+
+    /// `tabs.detectLanguage`: evaluates the language probe in the page; the host maps the text to a language code.
+    fn ext_detect_language(&mut self, shared: &Arc<Shared>, call_id: u64, tab_id: i64) -> Vec<Effect> {
+        let Some(view) = self.ext_view_of(shared, tab_id) else { return shared.host().browser_done(call_id, Err(format!("No tab with id: {tab_id}."))) };
+        let params = json!({ "expression": signet_extensions::tabs::LANGUAGE_PROBE, "returnByValue": true }).to_string();
+        let s = shared.clone();
+        view.execute_devtools_method("Runtime.evaluate", &params, move |r| {
+            let result = r.and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())).map(|v| v["result"]["value"].clone());
+            s.push(Inbox::Data { call: Some((call_id, result)), events: vec![] });
+        });
+        vec![]
     }
 
     fn ext_open_options(&mut self, shared: &Arc<Shared>, ext: &str) {

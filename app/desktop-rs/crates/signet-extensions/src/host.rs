@@ -1008,6 +1008,8 @@ impl ExtensionHost {
     pub fn browser_done(&mut self, call_id: u64, result: Result<Value, String>) -> Vec<Effect> {
         let Some(pending) = self.browser_calls.remove(&call_id) else { return vec![] };
         let result = match (pending, result) {
+            // Chrome answers `und` when it cannot tell the page's language.
+            (Pending::Language, Err(_)) => CrxResult::ok(json!("und")),
             (_, Err(e)) => CrxResult::err(e),
             (Pending::Language, Ok(raw)) => CrxResult::ok(json!(crate::tabs::primary_language(raw.as_str().unwrap_or("")))),
             (Pending::Plain, Ok(Value::Null)) => CrxResult::Ok(None),
@@ -2009,6 +2011,191 @@ mod tests {
         let ev = fx.iter().find_map(|e| if let Effect::Router(RouterAction::DeliverRunning { name, args, .. }) = e { (name == "runtime.onInstalled").then(|| args.clone()) } else { None });
         assert_eq!(ev, Some(vec![json!({ "reason": "install" })]));
         assert!(fx.iter().any(|e| matches!(e, Effect::Router(RouterAction::StartWorker { .. }))), "the worker is woken to receive it");
+    }
+
+    fn open_ctx(h: &mut ExtensionHost, id: &str, n: u64, kind: ContextKind, cid: &str, url: &str, info: Value) {
+        let fx = h.call(Call { id: n, extension_id: id.into(), context: ApiContext::new(kind, cid, url), method: json!("runtime.__openContext"), args: json!([info]) }, &NoTabs);
+        assert!(reply_of(&fx, n).is_some_and(|r| r.is_ok()), "{fx:?}");
+    }
+
+    fn err_of(fx: &[Effect], n: u64) -> String {
+        match reply_of(fx, n) {
+            Some(CrxResult::Err(e)) => e,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn content_scripts_user_scripts_and_web_pages_are_refused_privileged_apis() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "permissions": ["storage", "tabs", "alarms", "cookies"], "host_permissions": ["<all_urls>"] }));
+        for kind in [ContextKind::ContentScript, ContextKind::UserScript, ContextKind::WebPage] {
+            for (n, method, args) in [(1, "tabs.query", json!([{}])), (2, "alarms.getAll", json!([])), (3, "cookies.getAll", json!([{}])), (4, "permissions.getAll", json!([]))] {
+                let fx = call(&mut h, &id, n, ctx(kind, "c"), method, args);
+                assert!(err_of(&fx, n).contains("not available in this context"), "{kind:?} {method}");
+            }
+        }
+        // what a content script may do: storage, and messaging back to its extension
+        let fx = call(&mut h, &id, 5, ctx(ContextKind::ContentScript, "c"), "storage.local.get", json!([null]));
+        assert!(reply_of(&fx, 5).is_some_and(|r| r.is_ok()));
+        // a web page gets nothing, not even the plumbing of the page scripts
+        let fx = call(&mut h, &id, 6, ctx(ContextKind::WebPage, "c"), "runtime.__openContext", json!([{}]));
+        assert!(err_of(&fx, 6).contains("not available"));
+        // while the same calls work from the background
+        let fx = call(&mut h, &id, 7, ctx(ContextKind::Worker, "w"), "tabs.query", json!([{}]));
+        assert!(reply_of(&fx, 7).is_some_and(|r| r.is_ok()));
+    }
+
+    #[test]
+    fn arguments_are_checked_once_in_the_gate_and_legacy_mode_skips_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "permissions": ["alarms"] }));
+        let fx = call(&mut h, &id, 1, ctx(ContextKind::Worker, "w"), "alarms.get", json!([5]));
+        assert!(err_of(&fx, 1).contains("Error in invocation of alarms.get"));
+        let fx = call(&mut h, &id, 2, ctx(ContextKind::Worker, "w"), "alarms.getAll", json!("not a list"));
+        assert!(err_of(&fx, 2).contains("Error in invocation"));
+        let d2 = tempfile::tempdir().unwrap();
+        let mut cfg = HostConfig::new(d2.path());
+        cfg.api_binder = false;
+        let mut legacy = ExtensionHost::new(cfg);
+        let (id, _, _) = dev_ext(&mut legacy, d2.path(), json!({ "permissions": ["alarms"] }));
+        // the old installer sends the arguments as written; the method still guesses its optional leading name
+        let fx = call(&mut legacy, &id, 1, ctx(ContextKind::Worker, "w"), "alarms.create", json!([{ "delayInMinutes": 1 }]));
+        assert!(reply_of(&fx, 1).is_some_and(|r| r.is_ok()));
+        assert!(legacy.page_script(&id, "worker", "w", None, 0).unwrap().contains("\"apiBinder\":false"));
+    }
+
+    #[test]
+    fn unpacked_add_and_reload_raise_on_installed_and_the_loaded_events() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, dir, fx) = dev_ext(&mut h, d.path(), json!({}));
+        let named = |fx: &[Effect], name: &str| fx.iter().find_map(|e| if let Effect::Router(RouterAction::DeliverRunning { name: n, args, .. }) = e { (n == name).then(|| args.clone()) } else { None });
+        assert_eq!(named(&fx, "runtime.onInstalled"), Some(vec![json!({ "reason": "install" })]));
+        assert_eq!(named(&fx, "runtime.onExtensionLoaded"), Some(vec![json!({ "reason": "install" })]));
+        let fx = h.reload_unpacked(&dir);
+        assert_eq!(named(&fx, "runtime.onInstalled"), Some(vec![json!({ "reason": "update", "previousVersion": "1.0" })]));
+        assert_eq!(named(&fx, "runtime.onExtensionLoaded"), Some(vec![json!({ "reason": "reload" })]));
+        // a plain start of the browser is neither
+        let mut again = host(d.path());
+        let fx = again.startup(vec![dir_of(d.path())], vec![], vec![]);
+        assert!(named(&fx, "runtime.onInstalled").is_none());
+        assert_eq!(named(&fx, "runtime.onExtensionLoaded"), Some(vec![json!({ "reason": "startup" })]));
+        // enabling an extension again raises onEnabled
+        h.set_enabled(&id, false);
+        let fx = h.set_enabled(&id, true);
+        assert!(named(&fx, "runtime.onEnabled").is_some());
+    }
+
+    #[test]
+    fn only_events_the_worker_listens_to_wake_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "permissions": ["alarms", "tabs"] }));
+        open_ctx(&mut h, &id, 1, ContextKind::Worker, "w", "", json!({}));
+        // the worker registers one listener (the binder reports it), then stops
+        let fx = call(&mut h, &id, 2, ctx(ContextKind::Worker, "w"), "__listen", json!([{ "event": "alarms.onAlarm", "listenerId": 1 }]));
+        assert!(reply_of(&fx, 2).is_some_and(|r| r.is_ok()), "{fx:?}");
+        let fx = h.context_closed("w");
+        assert!(fx.iter().all(|e| !matches!(e, Effect::Router(_))));
+        let starts = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::Router(RouterAction::StartWorker { .. }))).count();
+        h.out.emit(&id, "alarms.onAlarm", vec![json!({ "name": "a" })], true, true);
+        assert_eq!(starts(&h.pumped()), 1, "listened to: the worker starts");
+        h.out.emit(&id, "tabs.onCreated", vec![json!({ "id": 1 })], true, true);
+        assert_eq!(starts(&h.pumped()), 0, "nobody listens to this one");
+        // the binder's namespace refresh still reaches running contexts, listened to or not
+        h.out.emit(&id, "permissions.onAdded", vec![json!({})], true, true);
+        let fx = h.pumped();
+        assert!(fx.iter().any(|e| matches!(e, Effect::Router(RouterAction::DeliverRunning { name, .. }) if name == "permissions.onAdded")));
+        // an event the caller could not see is not accepted for listening
+        let fx = call(&mut h, &id, 3, ctx(ContextKind::Worker, "w"), "__listen", json!([{ "event": "cookies.onChanged", "listenerId": 2 }]));
+        assert!(err_of(&fx, 3).contains("permission"));
+    }
+
+    #[test]
+    fn messages_to_another_extension_reach_its_external_events() {
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        let mut h = host(d1.path());
+        let (a, _, _) = dev_ext(&mut h, d1.path(), json!({ "name": "A" }));
+        let (b, _, _) = dev_ext(&mut h, d2.path(), json!({ "name": "B" }));
+        assert_ne!(a, b);
+        open_ctx(&mut h, &a, 1, ContextKind::Worker, &format!("{a}:worker-1"), "", json!({}));
+        open_ctx(&mut h, &b, 2, ContextKind::Worker, &format!("{b}:worker-2"), "", json!({}));
+        let from_a = ApiContext::new(ContextKind::Worker, &format!("{a}:worker-1"), "");
+        let fx = h.call(Call { id: 3, extension_id: a.clone(), context: from_a.clone(), method: json!("runtime.sendMessage"), args: json!([b, { "hi": 1 }, null]) }, &NoTabs);
+        let delivered = fx.iter().any(|e| matches!(e, Effect::ToContext { context_id, name, .. } if *context_id == format!("{b}:worker-2") && name == "runtime.onMessageExternal"));
+        assert!(delivered, "{fx:?}");
+        // an extension that is not installed cannot be reached
+        let fx = h.call(Call { id: 4, extension_id: a.clone(), context: from_a, method: json!("runtime.sendMessage"), args: json!(["c".repeat(32), "x", null]) }, &NoTabs);
+        assert!(err_of(&fx, 4).contains("Receiving end does not exist"));
+    }
+
+    #[test]
+    fn a_closed_extension_refuses_outsiders() {
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        let mut h = host(d1.path());
+        let (a, _, _) = dev_ext(&mut h, d1.path(), json!({}));
+        let (b, _, _) = dev_ext(&mut h, d2.path(), json!({ "externally_connectable": { "ids": ["dddddddddddddddddddddddddddddddd"] } }));
+        open_ctx(&mut h, &a, 1, ContextKind::Worker, &format!("{a}:worker-1"), "", json!({}));
+        open_ctx(&mut h, &b, 2, ContextKind::Worker, &format!("{b}:worker-2"), "", json!({}));
+        let fx = h.call(Call { id: 3, extension_id: a.clone(), context: ApiContext::new(ContextKind::Worker, &format!("{a}:worker-1"), ""), method: json!("runtime.connect"), args: json!([b, { "name": "x" }]) }, &NoTabs);
+        assert!(err_of(&fx, 3).contains("Receiving end does not exist"));
+    }
+
+    #[test]
+    fn the_sender_of_a_message_carries_the_full_tab_and_document() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "host_permissions": ["<all_urls>"] }));
+        open_ctx(&mut h, &id, 1, ContextKind::Worker, "w", "", json!({}));
+        open_ctx(&mut h, &id, 2, ContextKind::ContentScript, "cs", "https://a.test/page", json!({ "tabId": 7, "frameId": 0 }));
+        let fx = call(&mut h, &id, 3, ApiContext::new(ContextKind::ContentScript, "cs", "https://a.test/page"), "runtime.sendMessage", json!([null, "ping", null]));
+        let sender = fx.iter().find_map(|e| if let Effect::ToContext { name, args, .. } = e { (name == "runtime.onMessage").then(|| args[1].clone()) } else { None }).expect("delivered");
+        assert_eq!(sender["tab"]["id"], 7);
+        assert_eq!(sender["tab"]["title"], "A", "the full Tab, not a stub");
+        assert_eq!(sender["origin"], "https://a.test");
+        assert_eq!(sender["documentId"].as_str().map(str::len), Some(32));
+    }
+
+    #[test]
+    fn get_contexts_tells_a_popup_from_a_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "action": { "default_popup": "popup.html" } }));
+        open_ctx(&mut h, &id, 1, ContextKind::ExtensionPage, &format!("{id}:page-4"), &format!("chrome-extension://{id}/popup.html"), json!({}));
+        open_ctx(&mut h, &id, 2, ContextKind::ExtensionPage, &format!("{id}:page-5"), &format!("chrome-extension://{id}/options.html"), json!({ "tabId": 7 }));
+        let fx = call(&mut h, &id, 3, ctx(ContextKind::Worker, "w"), "runtime.getContexts", json!([{}]));
+        let Some(CrxResult::Ok(Some(Value::Array(list)))) = reply_of(&fx, 3) else { panic!("{fx:?}") };
+        let kind_of = |suffix: &str| list.iter().find(|c| c["documentUrl"].as_str().is_some_and(|u| u.ends_with(suffix))).map(|c| (c["contextType"].clone(), c["tabId"].clone()));
+        assert_eq!(kind_of("popup.html"), Some((json!("POPUP"), json!(-1))));
+        assert_eq!(kind_of("options.html"), Some((json!("TAB"), json!(7))));
+    }
+
+    #[test]
+    fn capture_and_language_are_typed_browser_operations() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host(d.path());
+        let (id, _, _) = dev_ext(&mut h, d.path(), json!({ "host_permissions": ["<all_urls>"] }));
+        let fx = call(&mut h, &id, 1, ctx(ContextKind::Worker, "w"), "tabs.captureVisibleTab", json!([null, { "format": "png" }]));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Browser { op: BrowserOp::CaptureVisibleTab { tab_id: 7, format, .. }, .. } if format == "png")), "{fx:?}");
+        assert!(reply_of(&fx, 1).is_none());
+        let fx = h.browser_done(1, Ok(json!("data:image/png;base64,AAAA")));
+        assert_eq!(reply_of(&fx, 1), Some(CrxResult::ok(json!("data:image/png;base64,AAAA"))));
+        let fx = call(&mut h, &id, 2, ctx(ContextKind::Worker, "w"), "tabs.detectLanguage", json!([null]));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Browser { op: BrowserOp::DetectLanguage { tab_id: 7 }, .. })));
+        assert_eq!(reply_of(&h.browser_done(2, Ok(json!("fr-CA"))), 2), Some(CrxResult::ok(json!("fr"))));
+        let fx = call(&mut h, &id, 3, ctx(ContextKind::Worker, "w"), "tabs.detectLanguage", json!([null]));
+        let _ = fx;
+        assert_eq!(reply_of(&h.browser_done(3, Err("no frame".into())), 3), Some(CrxResult::ok(json!("und"))));
+        // a missing tab is answered by the host, without bothering the app
+        let fx = call(&mut h, &id, 4, ctx(ContextKind::Worker, "w"), "tabs.remove", json!([99]));
+        assert_eq!(err_of(&fx, 4), "No tab with id: 99.");
+        let fx = call(&mut h, &id, 5, ctx(ContextKind::Worker, "w"), "tabs.update", json!([null, { "url": "javascript:alert(1)" }]));
+        assert!(err_of(&fx, 5).contains("can't do that"));
     }
 
     fn dir_of(root: &Path) -> String {

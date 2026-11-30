@@ -9,7 +9,7 @@ cd app/desktop-rs
 CARGO_TARGET_DIR=target-extensions CARGO_BUILD_JOBS=4 cargo test -p signet-extensions
 ```
 
-(325 unit tests, one Node based test of the page scripts that is skipped when `node` is missing. No network: CRX fixtures
+(about 470 unit tests, Node based tests of the page scripts that are skipped when `node` is missing. No network: CRX fixtures
 are checked in, `tests/fixtures/make_fixtures.py` rebuilds them with openssl.)
 
 ## 1. Research: Chrome extensions in CEF 156
@@ -80,7 +80,7 @@ Known limitations of this strategy (Electron had them partly, others are new):
   elements see the CSP.
 - Not provided (placeholders that report "not supported in Signet", from `assets/api-catalog.json`): `sidePanel`, `debugger`,
   `tabCapture`, `identity` flows, `nativeMessaging`, `declarativeContent`. `tabs` and `windows` cover query/get and delegate
-  `create/update/remove/reload` to the browser (`TabAction`).
+  `create/update/remove/reload` to the browser (`Effect::Browser`, section 9).
   The next batches in order of value: `nativeMessaging`, `declarativeContent`, `sidePanel`, `identity`, `tabCapture`
 - Web Store: the `chrome.webstorePrivate` method names and result strings were written from memory of the Electron library;
   verify them against the live store (`assets/webstore.js`).
@@ -93,7 +93,8 @@ Known limitations of this strategy (Electron had them partly, others are new):
 | `urlmatch` | `apis/urlmatch.ts`, `patternCovers` of `apis/permissions.ts`, `compilePattern` of `main/web/network.ts` | 5 |
 | `permissions` | `apis/permissions.ts` and the install dialog lines of `extensions.ts` | 15 |
 | `commands` | `shared/extension-commands.ts`, `apis/commands.ts` | 21 |
-| `catalog` + `assets/api-catalog.json` | `shared/extension-api-catalog.ts` (JSON generated from the TS) | 8 |
+| `catalog` + `assets/api-catalog.json` | `shared/extension-api-catalog.ts` (JSON generated from the TS); only the old installer reads it now | 8 |
+| `api` | new: the dispatcher, one module per namespace (section 9) | 14 + `tests/js_host_gate.rs` |
 | `shared` | `shared/extension-apis.ts` | 5 |
 | `scripting` | new (`chrome.scripting`: executeScript, insertCSS/removeCSS, registered content scripts; per frame permission checks; the injection JS reports results on `signet-crx-script`) | 10 + Node test |
 | `userscripts` | new (`chrome.userScripts`: register/update/unregister/getScripts, worlds, execute; `USER_SCRIPT` world is a function scope without `chrome`, `csp` and `messaging` are stored only) | 4 |
@@ -137,8 +138,8 @@ Known limitations of this strategy (Electron had them partly, others are new):
 | `data_exec` | new: runs history, topSites, bookmarks, sessions and search calls over the app's `AppData` | 6 |
 
 Data APIs (cookies, browsingData, contentSettings, history, bookmarks, topSites, sessions, search, readingList). Calls that
-need the browser's data leave the host as `Effect::TabAction` (same method name); the app answers synchronously through
-`data_exec::exec` or, for cookies and browsing data (CEF is asynchronous), later through `tab_action_done`. Events come
+need the browser's data leave the host as `Effect::Browser { op: BrowserOp::Data { method, args } }` (same method name); the app answers synchronously through
+`data_exec::exec` or, for cookies and browsing data (CEF is asynchronous), later through `browser_done`. Events come
 back through `ExtensionHost::data_events`. Known gaps: no `partitionKey` (CEF cookies have none), `cookies.onChanged` is
 derived from a 2 s diff of the jar plus the changes made through the API, `history.getVisits` reports only the last visit
 (Signet keeps no visit list), `sessions.restore` reopens only the newest closed tab and `getDevices` is empty, bookmarks
@@ -182,7 +183,7 @@ Everything returns `Vec<Effect>`; the app carries them out. Main groups:
 - **Shortcuts**: `command_bindings()` (rebuild the menu on `Effect::CommandsChanged`), `run_command`.
 - **Engine events in**: `worker_running/stopped`, `wake_result`, `context_opened/closed`, `tab_created/tab_gone`,
   `frame_navigated`, `navigated_in_page`, `load_failed`, `permission_answer`, `offscreen_loaded/failed/page_closed`,
-  `tab_action_done`, `notification_clicked/action/closed`, `proxy_auth_challenge`.
+  `browser_done`, `notification_clicked/action/closed`, `proxy_auth_challenge`.
 - **Request hooks**: `before_request(&RequestDetails)` -> `Pass | Cancel | Redirect(url)`; `host.dnr.send_headers` /
   `received_headers` for header changes; `Effect::NetworkHooks(events)` says which hooks to wire.
 - **Content scripts**: `injections(&Frame, Option<RunAt>)` -> CSS and JS strings per extension.
@@ -191,7 +192,7 @@ Everything returns `Vec<Effect>`; the app carries them out. Main groups:
 - **Effects**: `Reply`, `Router(DeliverRunning | StartWorker | DeliverToWorker)`, `ToContext`, `LoadExtension`,
   `UnloadExtension`, `ReloadExtension`, `PermissionPrompt`, `InstallPrompt`, `InstallFromStore`, `Notification`,
   `ApplySetting`, `SetActionIcon`, `ActionChanged`, `ActionStates`, `ActionCounts`, `NetworkHooks`, `CommandsChanged`, `OffscreenOpen/Close`,
-  `TabAction`, `OpenOptions`, `RunAction`, `ExtensionsChanged`, `Unpacked/Pinned/OrderChanged`, `ProxyAuth`, `OpenUrl`, `Log`.
+  `Browser`, `OpenOptions`, `RunAction`, `ExtensionsChanged`, `Unpacked/Pinned/OrderChanged`, `ProxyAuth`, `OpenUrl`, `Log`.
 
 Persistence (same names as Electron, in the data folder): `extension-permissions.json`, `extension-alarms.json`,
 `extension-settings.json`, `extension-dnr.json`, `extension-context-menus.json`, plus new `Extensions/<id>/<version>_0/`,
@@ -232,7 +233,7 @@ folders stay in `state.json` settings (signet-core); the host returns the new li
 - Carry out effects: dialogs (`PermissionPrompt`, `InstallPrompt`, built with `permissions::PermissionLine` keys and the
   existing `dialog.extension.*` translations), notifications (`Notification`; macOS actions only), the toolbar (buttons from
   `toolbar()`, badge from `button_state`, counts, Extensions menu, right click menu: Options, Unpin, Manage, Remove), menus
-  (`command_bindings`, context menu entries from `menu_items`), `TabAction`s (`tabs.create/update/remove/reload/...`),
+  (`command_bindings`, context menu entries from `menu_items`), `Browser` operations (`BrowserOp`: tabs, screenshots, language probe, data calls),
   `OpenOptions`, storing `Unpacked/Pinned/OrderChanged` into settings.
 - `reload::ActionRelay` is available for the "shortcut opens the popup under the toolbar button" handshake (`RunAction`).
 - Persist: call `flush()` on quit.
@@ -285,8 +286,12 @@ flag, so nothing changes until the Rust dispatcher migrates.
 | `assets/api-custom-bindings.js` | Custom bindings, each named after the Chromium one it mirrors: `runtime` (messaging, ports), `i18n`, `contextMenus` (`context_menus_handlers`), `set_icon`, `storage`, `chrome_setting`, `web_request`, `dom`, `extension`. |
 | `tests/js/*.test.js` | Node tests of the binder (`node --test tests/js/`), run by `cargo test` through `tests/js_binder.rs`. |
 
-**Switching it on**: set `"apiBinder": true` in the page config, or run the app with `SIGNET_API_BINDER=1` (read by
-`assets::context_script`; `assets::binder_context_script` always uses it). Off by default.
+**Switching it**: the binder is the default. `ExtensionHost::page_script` sends `"apiBinder": true` and `"argStyle": "full"`
+with the effective permissions, platform, `delegated`, `unpacked` and `developerMode`. Run the app with `SIGNET_API_BINDER=0`
+(or `false`, or `HostConfig::api_binder = false`) to bring back the old installer `extension-apis-install.js` for one release;
+it is removed after that, with `api-catalog.json` and the catalog code. The old installer sends the arguments as written
+and the host skips the shape check for it. `extension-apis-net.js` (webRequest, webNavigation, downloads) is shared by both:
+the binder hands it each namespace through the `registry.namespaces` hooks of `api-custom-bindings.js`.
 
 **Host protocol** (what the Rust dispatcher has to provide):
 
@@ -310,3 +315,57 @@ flag, so nothing changes until the Rust dispatcher migrates.
   `permissions.onAdded` and `permissions.onRemoved` make namespaces appear and disappear.
 - Calls the binder makes that the host already knows: `runtime.__openContext`, `runtime.__reply`, `__accept`, `__decline`, `__portPost`,
   `__portClose`, `webRequest.authListeners`, `webRequest.authResponse`, and `__installed` (from `extension-apis.js`).
+
+## 9. Dispatcher (`src/api`)
+
+One module per namespace behind one trait, one gate for every call. `ExtensionHost::call` is `api::dispatch`:
+
+1. **Lookup**: the method must be registered by a namespace module (`api::all()`); the module lists its methods
+   (`ApiNamespace::methods`). The registry is the single source of truth for "what is implemented": `implemented_methods()`
+   (sent to the pages) is derived from it, and the unit test `the_status_files_agree_with_the_registered_methods` fails when
+   `assets/api-status/*.json` says otherwise (it counts the members the page binder answers itself, `fns['ns.member']` in
+   `api-custom-bindings.js`). After adding or removing a method run `python3 tools/gen_api_schema.py` (rewrites the status
+   bundle; edit the status files first).
+2. **Loaded**: the extension must be enabled and loaded (`Extension context invalidated.`).
+3. **Available**: `api::schema` evaluates the generated schema for the caller (context kind and page type, manifest version,
+   platform, permissions, manifest keys, `unpacked`, delegated features) like the binder does, so a forged call gets the same
+   answer as the missing function. The caller's context kind is assigned by the app from the frame (`ContextKind`: worker,
+   extension page, content script, user script, web page), never by the page. Content scripts, user scripts and web pages
+   are refused privileged APIs here (the schema says which members they keep: `storage`, `runtime` messaging, `i18n`...).
+   Internal methods of the page scripts (`__reply`, `__listen`, `webRequest.__addListener`...) skip the schema; the module
+   names the permissions they need (`ApiNamespace::internal`) and a web page may never call them.
+4. **Shape**: with the binder (`cfg.api_binder`) arguments arrive in full arity (`null` for skipped optionals) and are checked
+   again against the schema (`schema::check_args`, basic types), because page JavaScript can be tampered with.
+5. **Run**: `ApiNamespace::call(host, cx, method, args, fx) -> Reply` (`Now(result)` or `Later`). Errors have one set of texts
+   (`api::errors`): `chrome.<member> is not supported in Signet.`, `...is not available in this context.`, the permission
+   text, `Error in invocation of <member>: No matching signature.`.
+
+To add an API: write `src/api/<ns>.rs` (`impl ApiNamespace`), add it to `all()`, list its members in
+`assets/api-status/<ns>.json` (members not listed follow the namespace status), run the tests. Namespaces keep their domain code in
+their own modules (`alarms`, `cookies`, `scripting`...); the `api` module is only the entry point. `scripting`, the data namespaces
+and `web` are still thin entry points over `host::scripting_ext`, `host::data_calls` and `host::web`.
+
+**Browser operations** (`api::browser::BrowserOp`): what a namespace asks of the app. `Effect::Browser { call_id, extension_id, op }`
+is answered with `ExtensionHost::browser_done(call_id, result)`. `tabs.captureVisibleTab` (DevTools `Page.captureScreenshot`) and
+`tabs.detectLanguage` (a `Runtime.evaluate` probe) are asynchronous ops; the blocking `TabHost::capture` and `page_language` are gone.
+`TabHost` only gives synchronous snapshots now. The data namespaces travel as `BrowserOp::Data { method, args }` (still a method
+name: their op set belongs to `data_exec`).
+
+**Listeners** (`api::listeners::ListenerRegistry`): the binder reports `__listen { event, listenerId, filter }` and `__unlisten`;
+contexts closing drop theirs. The listeners a background worker registered are remembered per extension version
+(`extension-listeners.json`, like Chromium's lazy listeners): an event only starts a stopped worker when it listened to that event
+before, and an event whose listeners all carry a `url` filter that does not match is not delivered. An extension the registry
+knows nothing about (first run, old installer) behaves as before.
+
+**Events** the host raises on its own: `runtime.onInstalled` for unpacked add (`install`) and reload (`update`),
+`runtime.onExtensionLoaded` (`startup`, `install`, `update`, `reload`, `enable`) and `runtime.onEnabled`.
+**Messaging**: `runtime.sendMessage(otherId)` and `connect(otherId)` reach the other extension's `onMessageExternal` and
+`onConnectExternal` when it is loaded and its `externally_connectable.ids` (if declared) allow the caller (web pages are not
+supported yet); the sender carries the full `tabs.Tab`, `origin` (the page origin for content scripts), `documentId` and
+`documentLifecycle`; messages posted on a port before the peer accepted are kept; a port nobody accepts disconnects with
+`runtime.lastError`. `runtime.getContexts` reports `POPUP` for the popup and `TAB` with `tabId` for pages in a tab.
+
+Known gaps of this layer: no `externally_connectable` for web pages, a sleeping worker is not started for an external message,
+offscreen pages are gated as `offscreen_extension` by the host but the page script still builds the full `chrome` object (the
+app does not tell the script it is an offscreen document yet), `side_panel` pages are `Tab` pages for the gate, and
+`chrome.userScripts` is always available (the host answers the delegated check with `true`).

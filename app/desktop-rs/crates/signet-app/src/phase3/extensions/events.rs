@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 use signet_core::ids::now_ms;
-use signet_extensions::common::{ApiContext, ContextKind};
+use signet_extensions::common::ApiContext;
 use signet_extensions::tabs::TabHost as _;
 use signet_extensions::crx::is_store_url;
 use signet_extensions::host::Call;
@@ -187,15 +187,15 @@ impl Core {
         if let Some(ext) = extension_id_of(frame_url) {
             let ctxs = shared.ctxs();
             let c = ctxs.page_of(view, frame_id).filter(|c| c.ext == ext)?;
-            let kind = if c.kind == Kind::Worker { ContextKind::Worker } else { ContextKind::Page };
-            return Some((ext, ApiContext { kind, id: c.id.clone(), url: frame_url.to_string() }, msg.clone()));
+            return Some((ext, ApiContext::new(c.kind.context_kind(), &c.id, frame_url), msg.clone()));
         }
         // A content script in a web page: the envelope names the extension and the context id; both must match what
         // was registered for this very frame.
         let (ext, ctx_id, inner) = unwrap_content(msg)?;
         let ctxs = shared.ctxs();
         let c = ctxs.get(&ctx_id).filter(|c| c.kind == Kind::Content && c.ext == ext && c.view == view && c.frame == frame_id)?;
-        Some((ext, ApiContext { kind: ContextKind::Page, id: c.id.clone(), url: frame_url.to_string() }, inner))
+        // Real kind: the host refuses privileged APIs to content scripts.
+        Some((ext, ApiContext::new(c.kind.context_kind(), &c.id, frame_url), inner))
     }
 
     /// The page script could not know its tab (the view may not have been registered yet): fill it in.
@@ -279,7 +279,7 @@ impl Core {
                     let mut host = shared.host();
                     let mut fx = host.data_events(events);
                     if let Some((id, result)) = call {
-                        fx.extend(host.tab_action_done(id, result));
+                        fx.extend(host.browser_done(id, result));
                     }
                     fx
                 }

@@ -95,11 +95,6 @@ impl TabHost for SnapHost {
         self.active.and_then(|id| self.tab(id))
     }
 
-    fn capture(&self, _tab_id: i64, _format: &str, _quality: i64) -> Result<String, String> {
-        // A screenshot is an asynchronous DevTools call; `ExtensionHost::call` runs on the main thread here and cannot wait for it.
-        Err("tabs.captureVisibleTab is not supported in Signet yet.".into())
-    }
-
     fn insert_css(&self, tab_id: i64, css: &str, _origin: &str) -> Result<String, String> {
         let view = self.views.get(&tab_id).and_then(|v| WebView::from_id(*v)).ok_or_else(|| format!("No tab with id: {tab_id}."))?;
         let key = format!("signet-ext-css-{}", self.css.fetch_add(1, Ordering::Relaxed));
@@ -112,10 +107,6 @@ impl TabHost for SnapHost {
         if let Some(view) = self.views.get(&tab_id).and_then(|v| WebView::from_id(*v)) {
             view.remove_css(&FrameTarget::Main, key);
         }
-    }
-
-    fn page_language(&self, _tab_id: i64) -> Result<String, String> {
-        Err("The page language is not available synchronously.".into())
     }
 
     fn activate_at(&self, index: i64, _window_id: Option<i64>) -> Option<Value> {

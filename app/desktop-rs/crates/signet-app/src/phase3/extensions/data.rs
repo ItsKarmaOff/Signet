@@ -28,11 +28,6 @@ use crate::browser::Core;
 
 const POLL_MS: i64 = 2000;
 
-/// Methods the app answers through this module.
-pub(super) fn handles(method: &str) -> bool {
-    method.starts_with("cookies.") || method.starts_with("browsingData.") || data_exec::is_app_data_method(method)
-}
-
 #[derive(Default)]
 struct Snapshots {
     cookies: HashMap<String, Vec<CookieRec>>,
@@ -185,10 +180,10 @@ impl Core {
             return match r {
                 Ok((v, ev)) => {
                     let mut fx = host.data_events(ev);
-                    fx.extend(host.tab_action_done(call_id, Ok(v)));
+                    fx.extend(host.browser_done(call_id, Ok(v)));
                     fx
                 }
-                Err(e) => host.tab_action_done(call_id, Err(e)),
+                Err(e) => host.browser_done(call_id, Err(e)),
             };
         }
         if method.starts_with("cookies.") {

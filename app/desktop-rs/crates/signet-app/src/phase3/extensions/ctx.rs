@@ -19,6 +19,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The context kind the extension host gates API calls with (`ExtensionHost::call`). The single place that maps what the
+    /// app knows about a frame to what the host judges: a new kind of context (a user script world, an
+    /// `externally_connectable` web page) adds its variant here and nowhere in the host.
+    pub fn context_kind(self) -> signet_extensions::context_kind::ContextKind {
+        use signet_extensions::context_kind::ContextKind;
+        match self {
+            Kind::Worker => ContextKind::Worker,
+            Kind::Page => ContextKind::ExtensionPage,
+            Kind::Content => ContextKind::ContentScript,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Worker => "worker",
