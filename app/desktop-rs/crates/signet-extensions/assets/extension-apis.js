@@ -17,7 +17,9 @@
   } catch (e) {
     // not deletable: harmless
   }
-  if (!config || !g.__signetCrx || !g.__signetInstallApis) return
+  // `apiBinder` selects the schema-driven binder (api-binder.js) instead of extension-apis-install.js.
+  var install = config && config.apiBinder && g.__signetBindApis ? g.__signetBindApis : g.__signetInstallApis
+  if (!config || !g.__signetCrx || !install) return
 
   var kind = (config.context && config.context.kind) || 'page'
   var isWorker = kind === 'worker'
@@ -43,23 +45,32 @@
     return isWorker || !sandboxed
   }
 
+  function deleteSchema() {
+    try {
+      delete g.__signetApiSchema
+    } catch (e) {
+      // not deletable: it is public data anyway
+    }
+  }
   g.__signetCrx.context = config.context || null
   var report
   if (kind === 'content') {
     // Content scripts live in a web page: nothing is installed on the page's own `chrome`; the scripts get a private object.
     var holder = {}
-    report = g.__signetInstallApis(config, g.__signetCrx, holder)
+    report = install(config, g.__signetCrx, holder)
+    deleteSchema()
     var table = (g.__signetContent = g.__signetContent || {})
     Object.defineProperty(table, config.id, { value: holder.chrome, enumerable: false, configurable: true })
     return
   }
   if (!isExtensionContext(contextUrl(), isSandboxed())) return
   try {
-    report = g.__signetInstallApis(config, g.__signetCrx, g)
+    report = install(config, g.__signetCrx, g)
   } catch (e) {
     console.error('[signet] extension APIs: injection failed', e)
     report = { namespaces: [], mode: 'failed', error: String(e && e.message ? e.message : e) }
   }
+  deleteSchema()
   report.context = isWorker ? 'worker' : 'page'
   g.__signetCrx.call('__installed', [report])
 })()

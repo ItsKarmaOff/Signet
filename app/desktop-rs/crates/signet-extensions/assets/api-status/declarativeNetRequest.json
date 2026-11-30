@@ -1,0 +1,5 @@
+{
+  "status": "partial",
+  "notes": "modifyHeaders and allowAllRequests are only partly wired.",
+  "members": {}
+}

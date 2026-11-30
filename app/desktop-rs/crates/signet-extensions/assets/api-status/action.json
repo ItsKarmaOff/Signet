@@ -1,0 +1,15 @@
+{
+  "status": "partial",
+  "notes": "",
+  "members": {
+    "getUserSettings": {
+      "status": "stub"
+    },
+    "openPopup": {
+      "status": "stub"
+    },
+    "onUserSettingsChanged": {
+      "status": "stub"
+    }
+  }
+}

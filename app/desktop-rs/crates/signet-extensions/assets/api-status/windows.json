@@ -1,0 +1,34 @@
+{
+  "status": "partial",
+  "notes": "One synthetic window.",
+  "members": {
+    "create": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    },
+    "update": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    },
+    "remove": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    },
+    "onCreated": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    },
+    "onRemoved": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    },
+    "onFocusChanged": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    },
+    "onBoundsChanged": {
+      "status": "stub",
+      "notes": "One synthetic window."
+    }
+  }
+}

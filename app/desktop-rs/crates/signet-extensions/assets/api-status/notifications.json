@@ -1,0 +1,22 @@
+{
+  "status": "partial",
+  "notes": "Only title and body reach the OS; click events are never reported.",
+  "members": {
+    "onClicked": {
+      "status": "stub",
+      "notes": "The app never reports clicks."
+    },
+    "onButtonClicked": {
+      "status": "stub",
+      "notes": "The app never reports clicks."
+    },
+    "onClosed": {
+      "status": "stub",
+      "notes": "The app never reports clicks."
+    },
+    "onPermissionLevelChanged": {
+      "status": "stub",
+      "notes": "The app never reports clicks."
+    }
+  }
+}
