@@ -37,6 +37,7 @@ impl Core {
             }
             // webNavigation comes from the frame hook (see `webapis`).
             WebEvent::Wake { .. } => self.ext_drain_web(&shared),
+            WebEvent::DebuggerEvent { view, session, method, params } => self.ext_debugger_event(&shared, *view, session.clone(), method, params),
             WebEvent::DownloadProgress { progress, .. } => self.ext_download_progress(&shared, progress),
             WebEvent::LoadEnd { view, .. } => self.ext_offscreen_loaded(&shared, *view),
             WebEvent::LoadError { view, text, .. } => {
@@ -70,6 +71,7 @@ impl Core {
     }
 
     fn ext_view_closed(&mut self, shared: &Arc<Shared>, view: ViewId) {
+        self.ext_debugger_view_closed(shared, view);
         self.ext_script_view_closed(shared, view);
         let closed = shared.ctxs().remove_view(view);
         {
@@ -303,6 +305,9 @@ impl Core {
     fn ext_notification_reports(&mut self, shared: &Arc<Shared>) {
         use super::os::notify::{take_reports, Report};
         for r in take_reports() {
+            if self.ext_debugger_report(shared, &r) {
+                continue;
+            }
             let fx = match r {
                 Report::Clicked(h) => shared.host().notification_clicked(h),
                 Report::Button(h, i) => shared.host().notification_action(h, i as i64),

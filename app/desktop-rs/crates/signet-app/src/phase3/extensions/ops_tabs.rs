@@ -135,7 +135,7 @@ impl Core {
             BrowserOp::Tab(t) => self.ext_tab_op(t),
             BrowserOp::Window(w) => self.ext_window_op(w),
             BrowserOp::Group(g) => self.ext_group_op(g),
-            BrowserOp::CaptureVisibleTab { .. } | BrowserOp::DetectLanguage { .. } | BrowserOp::Data { .. } => Err("Unexpected browser operation.".into()),
+            BrowserOp::CaptureVisibleTab { .. } | BrowserOp::DetectLanguage { .. } | BrowserOp::Data { .. } | BrowserOp::Cdp(_) => Err("Unexpected browser operation.".into()),
         };
         self.ext_diff_tabs(shared);
         result

@@ -22,6 +22,7 @@ mod effects;
 mod events;
 mod files;
 mod isolation;
+mod ops_cdp;
 mod ops_tabs;
 mod os;
 mod popup;
