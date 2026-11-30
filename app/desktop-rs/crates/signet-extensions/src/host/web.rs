@@ -7,7 +7,7 @@ use crate::downloads::{self, DownloadAction, Downloads, FilenameDecision};
 use crate::tabs::TabHost;
 use crate::urlmatch::Access;
 use crate::webnavigation::WebNavigation;
-use crate::webrequest::{self, NetDecision, NetRequest, NetStep, Stage, WebRequestHub};
+use crate::webrequest::{NetDecision, NetRequest, NetStep, Stage, WebRequestHub};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -210,7 +210,7 @@ impl ExtensionHost {
         let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
         let name = self.registry.get(ext).map(|i| i.manifest.raw.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string()).unwrap_or_default();
         let dl = &mut self.web.dl;
-        let mut act = |fx: &mut Vec<Effect>, list: Vec<DownloadAction>| fx.extend(list.into_iter().map(|d| Effect::Web(WebEffect::Download(d))));
+        let act = |fx: &mut Vec<Effect>, list: Vec<DownloadAction>| fx.extend(list.into_iter().map(|d| Effect::Web(WebEffect::Download(d))));
         match method {
             "downloads.download" => match dl.download(ext, &name, &a(0), now) {
                 Ok((id, action)) => {
@@ -444,6 +444,7 @@ mod tests {
     use super::*;
     use crate::common::{ApiContext, ContextKind};
     use crate::host::HostConfig;
+    use crate::webrequest;
     use crate::tabs::TabInfo;
 
     struct Tabs;

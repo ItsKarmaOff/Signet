@@ -42,6 +42,7 @@ impl Core {
     }
 
     pub fn on_download_starting(&mut self, req: DownloadRequest) {
+        let Some(req) = self.ext_download_gate(req) else { return };
         let dir = self.download_dir();
         let _ = std::fs::create_dir_all(&dir);
         let reserved = self.downloads.model.reserved();

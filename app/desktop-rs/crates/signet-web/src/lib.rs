@@ -7,6 +7,8 @@ mod cdp;
 mod client;
 mod extension;
 mod hooks;
+mod frame_observe;
+mod net_observe;
 mod media;
 #[cfg(target_os = "macos")]
 pub mod mac;
@@ -43,9 +45,11 @@ pub use extension::{set_extension_handler, set_preference_json, ExtensionRequest
 pub use scheme::CUSTOM_SCHEMES;
 pub use subprocess::run_subprocess;
 pub use hooks::{
-    clear_frame_bundle, clear_request_filter, clear_response_hook, set_frame_bundle, set_js_dialog_mode, set_request_filter,
+    clear_frame_bundle, clear_request_filter, post_wake, clear_response_hook, set_frame_bundle, set_js_dialog_mode, set_request_filter,
     set_response_hook,
 };
+pub use frame_observe::{set_frame_events, set_frame_hook, FrameEvent, FrameEventKind};
+pub use net_observe::{net_error_name, set_net_hook, set_net_stages, NetAnswer, NetBody, NetEvent, NetHookFn, NetStage};
 pub use types::*;
 pub use view_ext::{
     next_zoom_percent, percent_to_zoom_level, zoom_level_to_percent, FrameDescription, ZOOM_FACTOR, ZOOM_PRESETS,

@@ -79,9 +79,8 @@ Known limitations of this strategy (Electron had them partly, others are new):
 - Strict page CSP does not block injection (the browser process executes the script), but extensions that inject `<script>`
   elements see the CSP.
 - Not provided (placeholders that report "not supported in Signet", from `assets/api-catalog.json`): `sidePanel`, `debugger`,
-  `tabCapture`, `userScripts`, `identity` flows, `nativeMessaging`, `declarativeContent`, `downloads`, `cookies`, `history`,
-  `bookmarks`, `webRequest` listeners other than `onAuthRequired`, `scripting`, `webNavigation` events other than errors and
-  fragment changes. `tabs` and `windows` cover query/get and delegate `create/update/remove/reload` to the browser (`TabAction`).
+  `tabCapture`, `userScripts`, `identity` flows, `nativeMessaging`, `declarativeContent`, `cookies`, `history`,
+  `bookmarks`, `scripting`. `tabs` and `windows` cover query/get and delegate `create/update/remove/reload` to the browser (`TabAction`).
   The next batches in order of value: `scripting.executeScript`, `cookies`, `webNavigation` main events, `webRequest`
   (observation), `nativeMessaging`, `downloads`.
 - Web Store: the `chrome.webstorePrivate` method names and result strings were written from memory of the Electron library;
@@ -121,6 +120,10 @@ Known limitations of this strategy (Electron had them partly, others are new):
 | `contentscripts` | new (matching, globs, JS/CSS to inject) | 6 |
 | `messaging` | new (`sendMessage`, `tabs.sendMessage`, ports) | 10 |
 | `host` | `extensions.ts` (+ `apis/index.ts`): the facade | 19 |
+| `webrequest` | new (`chrome.webRequest`: listeners, filters, details, blocking merge, quota) | 9 |
+| `webnavigation` | new (`chrome.webNavigation`: frames, `UrlFilter`, events, `getFrame`, `getAllFrames`) | 6 |
+| `downloads` | new (`chrome.downloads`: items, `search`, calls, events, `onDeterminingFilename`) | 10 |
+| `host/web.rs` | new (`impl ExtensionHost` for the three APIs: `web_request_stage`, `nav_event`, `download_created`...) | 7 |
 
 Not ported one to one: `extension-apis-install.test.ts` (262 lines) tested the Electron specific "frozen chrome" dance; the
 new installer is covered by `tests/js_smoke.rs` (Node, real Rust generated config). `electron-chrome-extensions` behaviour
@@ -223,3 +226,24 @@ folders stay in `state.json` settings (signet-core); the host returns the new li
 - `crx::unzip` caps the extracted size at 512 MB; the CRX3 verification checks every proof and the `crx_id` binding but not a
   publisher key allow list.
 - The `notify` based watcher test is timing dependent on Linux inotify and Windows.
+
+## 7. webRequest, webNavigation, downloads
+
+- **Page side**: `assets/extension-apis-net.js` defines the events with filters. `addListener(cb, filter, extraInfoSpec)` validates
+  synchronously (Chrome's messages), registers with the host (`<ns>.__addListener`) and receives `[listenerId, details, key?]`.
+  Blocking listeners answer with `webRequest.__blockingResponse`.
+- **webRequest**: the web layer (`signet_web::set_net_hook`, IO thread) reports `onBeforeRequest`, `onBeforeSendHeaders`,
+  `onSendHeaders`, `onHeadersReceived`, `onResponseStarted`, `onBeforeRedirect`, `onCompleted`, `onErrorOccurred`; the app waits at most
+  5 s for blocking listeners. Without a listener the hook is not even built (`WebEffect::Hooks`). Conflicts between extensions: cancel
+  wins, then the later extension; losers get `onActionIgnored`. `handlerBehaviorChanged` has Chrome's quota (20 per 10 minutes).
+- **CEF limits**: request headers (as CEF sees them, before the network stack adds Cookie, Host...), cancel and redirect work before
+  the request is sent; a response cannot be rewritten, so a blocking `onHeadersReceived` can only redirect, and its cancel and header
+  changes are ignored. `ip` is never set, `fromCache` is always false, `documentId` is not given, WebSocket requests are only seen if
+  CEF reports them. `handlerBehaviorChanged` does not clear the HTTP cache.
+- **webNavigation**: frame events come from `signet_web::set_frame_hook`. `onDOMContentLoaded` is raised together with `onCompleted`
+  (CEF has no DOM event). `onTabReplaced` is never raised (Signet has no tab swap). `onCreatedNavigationTarget` is raised for tabs
+  opened by another tab when the tab model knows the opener. Frame state only exists while a listener is registered.
+- **downloads**: the browser's own download path reports to `download_created` / `download_progress`. `download()` starts the file
+  through a view (GET only: `method: "POST"`, `headers` and `body` are validated but not sent), `saveAs` is treated as a plain
+  download. `onDeterminingFilename` holds the download until the listener answers (10 s). Items are kept in `extension-downloads.json`.
+  `getFileIcon` draws a generic icon, nothing is ever dangerous (`acceptDanger` fails like Chrome does for a safe file).

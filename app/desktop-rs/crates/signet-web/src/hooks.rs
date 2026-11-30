@@ -80,6 +80,7 @@ pub(crate) enum IoEvent {
     RequestBlocked { view: ViewId, url: String, resource_type: ResourceType, is_main_frame: bool },
     MainFrameResponse { view: ViewId, url: String, status: i32, mime_type: String },
     Auth { view: ViewId, request: SendAuth },
+    Wake { token: u64 },
 }
 
 /// An `AuthRequest` crossing from the CEF IO thread to the main thread. The responder only holds a
@@ -112,6 +113,12 @@ pub(crate) fn take_io_events() -> Vec<WebEvent> {
                 WebEvent::MainFrameResponse { view, url, status, mime_type }
             }
             IoEvent::Auth { view, request } => WebEvent::AuthRequest { view, request: request.0 },
+            IoEvent::Wake { token } => WebEvent::Wake { token },
         })
         .collect()
+}
+
+/// From any thread: asks the app to look at its own queues soon (it receives [`WebEvent::Wake`] on the main thread).
+pub fn post_wake(token: u64) {
+    push_io_event(IoEvent::Wake { token });
 }
