@@ -246,6 +246,7 @@ pub struct ExtensionHost {
     pub(crate) commands: ExtensionCommands,
     pub(crate) actions: ActionStates,
     pub(crate) action_model: ActionModel,
+    pub(crate) ui: crate::surfaces::Surfaces,
     pub(crate) notifications: ExtensionNotifications,
     pub(crate) navigation: NavigationExtras,
     pub(crate) web: WebApis,
@@ -344,6 +345,7 @@ impl ExtensionHost {
             commands,
             actions: ActionStates::new(),
             action_model: ActionModel::new(),
+            ui: Default::default(),
             notifications,
             navigation: NavigationExtras::new(emitter.clone()),
             web: WebApis::new(emitter.clone(), &data),
@@ -467,6 +469,7 @@ impl ExtensionHost {
         self.tabs_extras.forget_extension(id);
         self.actions.forget_extension(id);
         self.action_model.forget_extension(id);
+        self.ui_forget_extension(id);
         if let Some(page) = self.offscreen.close_for(id) {
             fx.push(Effect::OffscreenClose { page_id: page });
         }
@@ -706,8 +709,15 @@ impl ExtensionHost {
     }
 
     pub fn set_pinned(&mut self, id: &str, on: bool) -> Vec<Effect> {
+        let before = self.is_on_toolbar(id);
         self.pinned = crate::registry::set_pinned(&self.pinned, id, on);
-        vec![Effect::PinnedChanged(self.pinned.clone())]
+        // Only an extension that asked for the event hears about it (an install pins the button without waking anything).
+        if before != self.is_on_toolbar(id) && self.listeners.has_listener(id, "action.onUserSettingsChanged") {
+            self.out.emit(id, "action.onUserSettingsChanged", vec![json!({ "isOnToolbar": !before })], true, false);
+        }
+        let mut fx = vec![Effect::PinnedChanged(self.pinned.clone())];
+        self.pump(&mut fx);
+        fx
     }
 
     pub fn reorder(&mut self, id: &str, before: Option<&str>) -> Vec<Effect> {
@@ -740,7 +750,7 @@ impl ExtensionHost {
     pub fn action_clicked(&mut self, id: &str, tab: Option<Value>) -> Vec<Effect> {
         let mut fx = Vec::new();
         let args = tab.map(|t| vec![t]).unwrap_or_default();
-        for name in ["action.onClicked", "browserAction.onClicked"] {
+        for name in ["action.onClicked", "browserAction.onClicked", "pageAction.onClicked"] {
             self.out.emit(id, name, args.clone(), true, true);
         }
         self.pump(&mut fx);
@@ -897,6 +907,7 @@ impl ExtensionHost {
         self.tabs_extras.forget_tab(tab_id);
         self.actions.forget_tab(tab_id);
         self.action_model.forget_tab(tab_id);
+        self.ui_tab_gone(tab_id);
         self.dnr.tab_gone(tab_id);
         self.navigation.forget(tab_id);
         self.web_forget_tab(tab_id);

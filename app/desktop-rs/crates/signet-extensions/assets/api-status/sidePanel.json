@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "Shown in Signet's sidebar area. open() does not require a user gesture.",
   "members": {}
 }

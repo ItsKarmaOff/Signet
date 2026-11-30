@@ -1,17 +1,5 @@
 {
-  "status": "partial",
-  "notes": "",
-  "members": {
-    "onUserSettingsChanged": {
-      "status": "stub"
-    },
-    "getUserSettings": {
-      "status": "stub",
-      "notes": ""
-    },
-    "openPopup": {
-      "status": "stub",
-      "notes": ""
-    }
-  }
+  "status": "implemented",
+  "notes": "setIcon with path or imageData is drawn by the toolbar; openPopup opens the popup of the active tab; onUserSettingsChanged fires when the button is pinned or unpinned.",
+  "members": {}
 }

@@ -324,6 +324,23 @@
     fns[ns + '.setIcon'] = { before: serializeIconArgs }
   })
 
+  // ---- omnibox_custom_bindings.js: onInputChanged gets a `suggest` callback bound to the request the host numbered ----
+  registry.events['omnibox.onInputChanged'] = {
+    onDispatch: function (args, event, cx) {
+      if (!event) return true
+      var text = args[0]
+      var requestId = args[1]
+      event.__listeners.slice().forEach(function (l) {
+        try {
+          l.fn(text, function (results) { cx.bridge.call('omnibox.sendSuggestions', [requestId, Array.isArray(results) ? results : []]) })
+        } catch (e) {
+          console.error('Error in event handler:', e)
+        }
+      })
+      return true
+    }
+  }
+
   // ---- storage_custom_bindings.js: storage.session is hidden from content scripts unless the extension opens it up ----
   registry.namespaces.storage = {
     install: function (ns, cx) {

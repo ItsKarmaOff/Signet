@@ -358,6 +358,10 @@ impl ExtensionHost {
 
     pub fn nav_event(&mut self, ev: NavEvent) -> Vec<Effect> {
         let now = self.now() as f64;
+        let mut main_commit = None;
+        if let NavEvent::Committed { tab, frame: 0, .. } = &ev {
+            main_commit = Some(*tab);
+        }
         let n = &mut self.web.nav;
         match ev {
             NavEvent::Before { tab, frame, parent, url } => n.before_navigate(tab, frame, parent, &url, now),
@@ -376,6 +380,9 @@ impl ExtensionHost {
             NavEvent::Replaced { added, replaced } => n.tab_replaced(added, replaced, now),
         }
         let mut fx = Vec::new();
+        if let Some(tab) = main_commit {
+            self.ui_main_frame_committed(tab, &mut fx);
+        }
         self.pump(&mut fx);
         fx
     }
