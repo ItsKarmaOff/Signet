@@ -596,3 +596,33 @@ raise `onDeleteSuggestion` yet, `sidePanel.open` does not require a user gesture
 - `chrome.devtools.*` needs the DevTools UI that hosts extension panels, which Signet does not embed. Its three status files
   say `absent`: the binder does not define `chrome.devtools` at all, and an extension that declares `devtools_page` gets a
   warning in the load log (`manifest.rs`).
+
+## 15. Declarative and remaining gaps (WP6)
+
+- **declarativeContent** (`src/api/declarative_content.rs`, host glue `src/host/wp6.rs`): `onPageChanged.addRules/removeRules/getRules`
+  (atomic adds, `Duplicate rule ID`, default priority 100, generated ids `_N_`). Conditions: `pageUrl` (`events.UrlFilter`), `css`
+  (compound selectors only), `isBookmarked` (needs `bookmarks`). Actions: `ShowAction` (the button is enabled for the tab while a
+  rule matches, `ActionStates::set_shown`; MV2 `ShowPageAction` too), `SetIcon` (an `Effect::SetActionIcon` with the tab, empty
+  images = back to the default), `RequestContentScript` (a scripting job on the tab, isolated world, once per document; call ids
+  start at `1 << 62`). CSS selectors are watched by `assets/declarative-content-observer.js`, added by
+  `ExtensionHost::declarative_injection` to the isolated world of the extension in every page; it reports
+  `declarativeContent.__css` (the only non standard method a content script may call) and listens to
+  `declarativeContent.__watch` when the rules change. Selectors of frames of the main frame's origin count together. Rules are
+  stored in `extension-declarative-content.json` per version and dropped on update; `event_rules` of the manifest apply
+  and are not listed by `getRules`. Tab state comes from tab events (`wp6_tab_event`); `page_bookmarked(tab, on)` is fed by the app
+  (`ops_headers::ext_sync_bookmarks`) only while `bookmarks_wanted()`.
+- **dom.openOrClosedShadowRoot** answers `element.shadowRoot` (open roots). A closed root cannot be reached from an isolated
+  world without Blink: the page creates it, no DOM API returns it to another world, and CDP is asynchronous.
+- **storage**: `setAccessLevel` per area (`session` is closed to content scripts by default; `onChanged` of a closed area does not
+  reach them, see `ExtensionHost::event_hidden_from_content`). `managed` (`src/managed.rs`): the manifest `storage.managed_schema`
+  is checked at load; policy comes from `3rdparty.extensions.<id>` of the `*.json` files of `<data>/policies/managed` (and the
+  Chrome and Chromium policy folders on Linux), sanitized by the schema (`type`, `properties`, `items`, `additionalProperties`,
+  `enum`, `minimum`, `maximum`, `$ref`), empty without a policy; `reload_policies()` re-reads it and raises `onChanged`.
+- **permissions.addHostAccessRequest / removeHostAccessRequest**: the request is part of the action state of the tab
+  (`hostAccessRequest`: the patterns, empty for the origin) and ends on navigation. Nothing is recorded when the extension already
+  has access or could never be granted it. `answer_host_access_request(ext, tab, allowed)` is what the toolbar calls.
+- **declarativeNetRequest**: `modifyHeaders` request headers are applied through the network stage `BeforeSendHeaders`
+  (`ops_headers::dnr_net_event`, after the `webRequest` listeners); response header operations are decided but cannot be applied
+  (CEF cannot rewrite a response). `updateStaticRules` / `getDisabledRuleIds` (persisted per version, cap 5000),
+  `responseHeaders` / `excludedResponseHeaders` conditions (`src/dnr_headers.rs`, judged at `HeadersReceived`, redirect only),
+  `onRuleMatchedDebug` for unpacked extensions with the feedback permission, `getMatchedRules` also with `activeTab` and a `tabId`.

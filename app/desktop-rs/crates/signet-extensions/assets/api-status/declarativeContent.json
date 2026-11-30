@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "onPageChanged addRules, removeRules and getRules with PageStateMatcher (pageUrl, css, isBookmarked) and ShowAction, SetIcon, RequestContentScript. CSS selectors are watched by an observer in the extension's isolated world. Rules persist per version and are cleared on update. SetIcon reaches the toolbar as an effect only (no per tab icon drawing yet).",
   "members": {}
 }

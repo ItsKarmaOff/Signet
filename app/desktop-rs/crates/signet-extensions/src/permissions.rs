@@ -237,6 +237,20 @@ impl PermissionGrants {
         out
     }
 
+    /// Grants host patterns without a dialog: the user answered a host access request in the toolbar. Raises `onAdded`.
+    pub fn grant_origins(&mut self, id: &str, origins: Vec<String>) {
+        let mut set = self.grants.remove(id).unwrap_or_default();
+        let before = set.origins.len();
+        let added: Vec<String> = origins.into_iter().filter(|o| !set.origins.contains(o)).collect();
+        set.origins = uniq(set.origins.into_iter().chain(added.iter().cloned()).collect());
+        let grew = set.origins.len() > before;
+        self.grants.insert(id.to_string(), set);
+        if grew {
+            self.changed(id);
+            self.emitter.emit(id, "permissions.onAdded", vec![PermissionSet { permissions: vec![], origins: added }.to_json()], true, true);
+        }
+    }
+
     /// The dialog could not be shown (failure): same as a denial, the queue keeps going.
     pub fn abort(&mut self, ticket: u64) -> Vec<PermEvent> {
         self.answer(ticket, false)

@@ -95,6 +95,7 @@ impl TabEvent {
 impl ExtensionHost {
     /// Tells every extension about a change of the tabs, windows or groups.
     pub fn emit_tab_event(&mut self, ev: &TabEvent) -> Vec<Effect> {
+        self.wp6_tab_event(ev);
         let ids: Vec<String> = self.active.iter().cloned().collect();
         for id in ids {
             let Some(item) = self.registry.get(&id).filter(|i| i.enabled) else { continue };

@@ -1,5 +1,5 @@
 {
   "status": "implemented",
-  "notes": "",
+  "notes": "openOrClosedShadowRoot answers the open shadow root. A closed one cannot be reached: the content script runs in an isolated world, and Chromium gives no synchronous way from there to a ShadowRoot the page created with mode closed.",
   "members": {}
 }

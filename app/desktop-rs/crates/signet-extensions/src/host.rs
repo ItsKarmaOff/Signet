@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) mod scripting_ext;
 pub(crate) mod web;
+pub(crate) mod wp6;
 pub use web::{NavEvent, WebApis, WebEffect};
 pub(crate) mod data_calls;
 pub(crate) mod external;
@@ -290,6 +291,7 @@ pub struct ExtensionHost {
     pub(crate) web: WebApis,
     pub(crate) tabs_extras: TabsExtras,
     pub(crate) storage: ExtensionStorage,
+    pub(crate) declarative: crate::api::declarative_content::DeclarativeContent,
     pub(crate) offscreen: Offscreen,
     pub(crate) auth: ProxyAuthBroker,
     pub(crate) messaging: Messaging,
@@ -394,6 +396,7 @@ impl ExtensionHost {
             web: WebApis::new(emitter.clone(), &data),
             tabs_extras: TabsExtras::default(),
             storage: ExtensionStorage::new(data.join("Extension Storage"), emitter.clone()),
+            declarative: crate::api::declarative_content::DeclarativeContent::new(data.join("extension-declarative-content.json")),
             offscreen: Offscreen::default(),
             auth,
             messaging: Messaging::new(),
@@ -475,6 +478,7 @@ impl ExtensionHost {
         known.extend(self.grants.known_ids());
         known.extend(self.alarms.scheduler.known_ids());
         known.extend(self.storage.known_ids());
+        known.extend(self.declarative.known_ids());
         known.extend(self.scripts.known_ids());
         known.extend(PersistedStore::known_ids(&self.dnr.store));
         known.sort();
@@ -502,6 +506,7 @@ impl ExtensionHost {
         self.dnr.add_extension(id, &item.dir, &item.version, &raw);
         self.active.insert(id.to_string());
         self.refresh_holders();
+        self.wp6_activate(id, fx);
         fx.push(Effect::LoadExtension { id: id.to_string(), dir: item.dir.clone(), manifest: raw, background: item.manifest.background_entry() });
         for w in &item.manifest.warnings {
             fx.push(Effect::Log(format!("[extensions] {} ({id}): {w}", item.name)));
@@ -524,6 +529,7 @@ impl ExtensionHost {
         if let Some(page) = self.offscreen.close_for(id) {
             fx.push(Effect::OffscreenClose { page_id: page });
         }
+        self.declarative.unload_extension(id);
         self.dnr.store.clear_session(id);
         self.dnr.remove_extension(id);
         self.alarms.scheduler.suspend(id);
@@ -545,6 +551,7 @@ impl ExtensionHost {
         self.settings.release(id);
         self.os.fonts.release(id);
         self.dnr.store.remove(id);
+        self.declarative.forget_extension(id);
         self.grants.drop_extension(id);
         self.alarms.scheduler.remove(id);
         self.storage.forget(id);
@@ -983,6 +990,7 @@ impl ExtensionHost {
         self.action_model.forget_tab(tab_id);
         self.ui_tab_gone(tab_id);
         self.dnr.tab_gone(tab_id);
+        self.wp6_tab_gone(tab_id);
         self.navigation.forget(tab_id);
         self.web_forget_tab(tab_id);
         self.debugger_tab_gone(tab_id);
@@ -991,6 +999,7 @@ impl ExtensionHost {
     /// A tab is tracked for `webNavigation`.
     pub fn tab_created(&mut self, tab_id: i64, url: &str) {
         self.navigation.watch(tab_id, url);
+        self.wp6_tab_url(tab_id, url);
     }
 
     pub fn frame_navigated(&mut self, tab: i64, frame_key: &str, main: bool, url: &str) {
@@ -1023,6 +1032,7 @@ impl ExtensionHost {
                 out.push(Injection { extension_id: item.id.clone(), run_at: plan.run_at, css: plan.css_source(&css), js: plan.js_source(&js) });
             }
             out.extend(self.dynamic_injections(&item.id, &item.dir, &ctx, phase));
+            out.extend(self.declarative_injection(&item.id, &item.manifest.raw, phase));
         }
         out
     }
@@ -1198,6 +1208,7 @@ impl ExtensionHost {
         self.settings.flush();
         self.os.fonts.flush();
         self.dnr.store.flush();
+        self.declarative.flush();
         self.menus.flush();
         self.scripts.flush();
         self.registry.flush();
@@ -1219,6 +1230,7 @@ impl ExtensionHost {
         let mut guard = 0;
         loop {
             guard += 1;
+            self.wp6_pump(fx);
             let events = self.out.drain();
             let had = !events.is_empty();
             for mut e in events {

@@ -188,6 +188,8 @@ impl Core {
             }
             Effect::NetworkHooks(events) => {
                 shared.dnr_on.store(events.contains(&signet_extensions::dnr_engine::DnrEvent::OnBeforeRequest), std::sync::atomic::Ordering::Relaxed);
+                shared.dnr_stages.store(super::ops_headers::stage_mask(&events), std::sync::atomic::Ordering::Relaxed);
+                shared.apply_stages();
             }
             Effect::CommandsChanged => self.ext_rebuild_command_keys(&shared),
             Effect::OffscreenOpen { extension_id, url } => self.ext_offscreen_open(&shared, extension_id, url),
@@ -268,7 +270,9 @@ impl Core {
             RouterAction::DeliverRunning { extension_id, name, args } => {
                 let running: Vec<Ctx> = shared.ctxs().running(&extension_id);
                 let js = event_js(&name, &args);
-                for c in running {
+                // `storage.session` changes stay away from content scripts unless the extension opened the area to them.
+                let hide = shared.host().event_hidden_from_content(&extension_id, &name, &args);
+                for c in running.into_iter().filter(|c| !(hide && c.kind == super::ctx::Kind::Content)) {
                     self.ext_run_in(c.view, &c.frame, &js);
                 }
                 vec![]

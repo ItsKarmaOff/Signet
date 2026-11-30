@@ -1,14 +1,5 @@
 {
-  "status": "partial",
-  "notes": "",
-  "members": {
-    "addHostAccessRequest": {
-      "status": "stub",
-      "notes": ""
-    },
-    "removeHostAccessRequest": {
-      "status": "stub",
-      "notes": ""
-    }
-  }
+  "status": "implemented",
+  "notes": "addHostAccessRequest and removeHostAccessRequest keep the request in the toolbar state (hostAccessRequest of the tab); the toolbar chip itself is drawn by the UI.",
+  "members": {}
 }

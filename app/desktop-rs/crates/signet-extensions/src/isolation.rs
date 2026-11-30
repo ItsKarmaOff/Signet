@@ -112,7 +112,7 @@ pub fn method_allowed(kind: ContextKind, method: &str) -> bool {
     match kind {
         ContextKind::Worker | ContextKind::ExtensionPage => true,
         ContextKind::ContentScript => {
-            if method == "__installed" || method == "__listen" || method == "__unlisten" {
+            if method == "__installed" || method == "__listen" || method == "__unlisten" || method == "declarativeContent.__css" {
                 return true;
             }
             let top = method.split('.').next().unwrap_or("");

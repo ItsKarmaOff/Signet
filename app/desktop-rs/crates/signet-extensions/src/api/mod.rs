@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 pub mod browser;
 pub mod debugger;
+pub mod declarative_content;
 pub mod errors;
 pub mod listeners;
 pub mod os;
@@ -153,6 +154,7 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &debugger::Debugger,
         &page_capture::PageCapture,
         &storage::Storage,
+        &declarative_content::DeclarativeContentApi,
         &runtime::Runtime,
         &i18n::I18n,
         &identity::Identity,

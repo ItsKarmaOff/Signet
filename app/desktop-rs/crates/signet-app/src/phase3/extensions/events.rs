@@ -301,6 +301,7 @@ impl Core {
         self.ext_apply(fx);
         self.ext_notification_reports(&shared);
         self.ext_diff_tabs(&shared);
+        self.ext_sync_bookmarks(&shared);
         self.ext_popup_tick();
     }
 

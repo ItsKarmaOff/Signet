@@ -5,7 +5,7 @@
 use crate::common::{ApiError, ApiResult};
 use base64::Engine;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Chrome's default badge text color.
 pub fn default_text_color() -> Value {
@@ -43,6 +43,10 @@ pub struct ActionStates {
     global: HashMap<String, Slot>,
     tabs: HashMap<String, HashMap<i64, Slot>>,
     changed: bool,
+    /// Tabs where a `declarativeContent.ShowAction` rule matches: the button is shown there unless the extension says no.
+    shown: HashMap<String, HashSet<i64>>,
+    /// `permissions.addHostAccessRequest`: the match patterns each tab asks the user to grant (empty = the tab's origin).
+    host_requests: HashMap<String, HashMap<i64, Vec<String>>>,
 }
 
 impl ActionStates {
@@ -68,7 +72,69 @@ impl ActionStates {
     }
 
     pub fn is_enabled(&self, ext: &str, tab: Option<i64>) -> bool {
-        self.tabs.get(ext).and_then(|t| t.get(&tab.unwrap_or(-1))).and_then(|s| s.enabled).or_else(|| self.global.get(ext).and_then(|s| s.enabled)).unwrap_or(true)
+        let shown = tab.is_some_and(|t| self.shown.get(ext).is_some_and(|s| s.contains(&t)));
+        self.tabs
+            .get(ext)
+            .and_then(|t| t.get(&tab.unwrap_or(-1)))
+            .and_then(|s| s.enabled)
+            .or(shown.then_some(true))
+            .or_else(|| self.global.get(ext).and_then(|s| s.enabled))
+            .unwrap_or(true)
+    }
+
+    /// `ShowAction` of a declarative rule starts or stops applying to a tab.
+    pub fn set_shown(&mut self, ext: &str, tab: i64, on: bool) {
+        let changed = if on { self.shown.entry(ext.to_string()).or_default().insert(tab) } else { self.shown.get_mut(ext).is_some_and(|s| s.remove(&tab)) };
+        self.changed |= changed;
+    }
+
+    /// A host access request for a tab (`pattern` None: the origin of the tab's page). Same request twice is one.
+    pub fn add_host_request(&mut self, ext: &str, tab: i64, pattern: Option<&str>) {
+        let list = self.host_requests.entry(ext.to_string()).or_default().entry(tab).or_default();
+        if let Some(p) = pattern {
+            if !list.iter().any(|x| x == p) {
+                list.push(p.to_string());
+            }
+        }
+        self.changed = true;
+    }
+
+    /// Removes the request for a tab (a given `pattern`, or all of them). True when something was removed.
+    pub fn remove_host_request(&mut self, ext: &str, tab: i64, pattern: Option<&str>) -> bool {
+        let Some(per) = self.host_requests.get_mut(ext) else { return false };
+        let done = match (per.get_mut(&tab), pattern) {
+            (Some(list), Some(p)) if list.iter().any(|x| x == p) => {
+                list.retain(|x| x != p);
+                // The last pattern removed ends the request; a request without a pattern covers the origin, so it stays.
+                if list.is_empty() {
+                    per.remove(&tab);
+                }
+                true
+            }
+            (Some(_), Some(_)) => false,
+            (Some(_), None) => per.remove(&tab).is_some(),
+            _ => false,
+        };
+        if per.is_empty() {
+            self.host_requests.remove(ext);
+        }
+        self.changed |= done;
+        done
+    }
+
+    /// The patterns asked for in a tab, or None without a request.
+    pub fn host_request(&self, ext: &str, tab: i64) -> Option<&Vec<String>> {
+        self.host_requests.get(ext)?.get(&tab)
+    }
+
+    /// The tab navigated to another document: its requests and declarative shows are over.
+    pub fn tab_navigated(&mut self, tab: i64) {
+        let mut any = false;
+        for per in self.host_requests.values_mut() {
+            any |= per.remove(&tab).is_some();
+        }
+        self.host_requests.retain(|_, p| !p.is_empty());
+        self.changed |= any;
     }
 
     pub fn set_text_color(&mut self, ext: &str, tab: Option<i64>, color: Value) {
@@ -90,13 +156,21 @@ impl ActionStates {
         for per in self.tabs.values_mut() {
             any |= per.remove(&tab).is_some();
         }
+        for set in self.shown.values_mut() {
+            any |= set.remove(&tab);
+        }
+        for per in self.host_requests.values_mut() {
+            any |= per.remove(&tab).is_some();
+        }
         self.changed |= any;
     }
 
     pub fn forget_extension(&mut self, ext: &str) {
         let a = self.global.remove(ext).is_some();
         let b = self.tabs.remove(ext).is_some();
-        self.changed |= a || b;
+        let c = self.shown.remove(ext).is_some();
+        let d = self.host_requests.remove(ext).is_some();
+        self.changed |= a || b || c || d;
     }
 
     /// Only what differs from the defaults, for the toolbar: `{ extId: { enabled?, textColor?, tabs?: { tabId: {...} } } }`.
@@ -125,6 +199,22 @@ impl ActionStates {
                 let entry = out.entry(id.clone()).or_insert_with(|| json!({}));
                 let tabs = entry.as_object_mut().expect("object").entry("tabs").or_insert_with(|| json!({}));
                 tabs[tab.to_string()] = Value::Object(state(s));
+            }
+        }
+        for (id, tabs) in &self.shown {
+            for tab in tabs {
+                let entry = out.entry(id.clone()).or_insert_with(|| json!({}));
+                let slot = entry.as_object_mut().expect("object").entry("tabs").or_insert_with(|| json!({})).as_object_mut().expect("object").entry(tab.to_string()).or_insert_with(|| json!({}));
+                if slot.get("enabled").is_none() {
+                    slot["enabled"] = json!(true);
+                }
+            }
+        }
+        for (id, per) in &self.host_requests {
+            for (tab, patterns) in per {
+                let entry = out.entry(id.clone()).or_insert_with(|| json!({}));
+                let slot = entry.as_object_mut().expect("object").entry("tabs").or_insert_with(|| json!({})).as_object_mut().expect("object").entry(tab.to_string()).or_insert_with(|| json!({}));
+                slot["hostAccessRequest"] = json!(patterns);
             }
         }
         Value::Object(out)

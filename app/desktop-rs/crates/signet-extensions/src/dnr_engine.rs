@@ -76,6 +76,10 @@ struct ExtState {
     /// Only the "with host access" permission: every action needs host access.
     host_only: bool,
     feedback: bool,
+    /// `activeTab`: `getMatchedRules` works for a tab without the feedback permission.
+    active_tab: bool,
+    /// Unpacked with the feedback permission: `onRuleMatchedDebug` is raised for it.
+    debug: bool,
     hosts: Vec<MatchPattern>,
     rulesets: Vec<StaticRuleset>,
     manifest: Value,
@@ -94,6 +98,10 @@ pub struct RequestDetails {
     /// Ids of the frame and its ancestors, innermost first.
     pub frame_chain: Vec<i64>,
     pub referrer: Option<String>,
+    /// Id of the request and of its frame, for `onRuleMatchedDebug`.
+    pub request_id: Option<String>,
+    pub frame_id: Option<i64>,
+    pub parent_frame_id: Option<i64>,
     pub request_headers: Vec<(String, String)>,
     pub response_headers: Vec<(String, Vec<String>)>,
 }
@@ -144,6 +152,8 @@ pub struct DnrEngine {
     /// `allowAllRequests` grants: tab, then frame key (`main` or `f<id>`), then extension, then priority.
     frames: HashMap<i64, HashMap<String, HashMap<String, i64>>>,
     matched_log: HashMap<i64, Vec<MatchLog>>,
+    /// `onRuleMatchedDebug` events waiting for the host: extension and event argument.
+    debug_events: Vec<(String, Value)>,
     last_sweep: u64,
     counts: BTreeMap<i64, BTreeMap<String, u32>>,
     counts_due: Option<u64>,
@@ -163,6 +173,7 @@ impl DnrEngine {
             rebuild_due: None,
             frames: HashMap::new(),
             matched_log: HashMap::new(),
+            debug_events: vec![],
             last_sweep: 0,
             counts: BTreeMap::new(),
             counts_due: None,
@@ -205,7 +216,7 @@ impl DnrEngine {
             }
             self.exts.insert(
                 id.to_string(),
-                ExtState { dir, version: version.into(), seq, active: false, host_only: false, feedback: false, hosts: vec![], rulesets, manifest: manifest.clone() },
+                ExtState { dir, version: version.into(), seq, active: false, host_only: false, feedback: false, active_tab: false, debug: false, hosts: vec![], rulesets, manifest: manifest.clone() },
             );
         }
         if let Some(x) = self.exts.get_mut(id) {
@@ -225,11 +236,24 @@ impl DnrEngine {
         x.active = has("declarativeNetRequest") || has("declarativeNetRequestWithHostAccess");
         x.host_only = !has("declarativeNetRequest");
         x.feedback = has("declarativeNetRequestFeedback");
+        x.active_tab = has("activeTab");
         // Optional host permissions only count once the user granted them (chrome.permissions.request).
         let mut patterns = strings(m.get("host_permissions"));
         patterns.extend(origins);
         patterns.extend(strings(m.get("permissions")).into_iter().filter(|p| p.contains("://") || p == "<all_urls>"));
         x.hosts = patterns.iter().filter_map(|p| MatchPattern::parse(p)).collect();
+    }
+
+    /// Whether `onRuleMatchedDebug` is raised for the extension (the host says it is unpacked).
+    pub fn set_unpacked(&mut self, id: &str, unpacked: bool) {
+        if let Some(x) = self.exts.get_mut(id) {
+            x.debug = unpacked;
+        }
+    }
+
+    /// `onRuleMatchedDebug` events since the last call: extension and the `RuleMatchedDebug` object.
+    pub fn take_debug_events(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.debug_events)
     }
 
     /// The extension's grants changed: its access is recomputed and the rules rebuilt.
@@ -302,9 +326,10 @@ impl DnrEngine {
             }
             for rs_id in self.enabled_ids(&id) {
                 self.ensure_loaded(&id, &rs_id);
+                let off = self.store.disabled_rules(&id, &self.exts[&id].version, &rs_id);
                 if let Some(rs) = self.exts[&id].rulesets.iter().find(|r| r.id == rs_id) {
                     // Rules are cheap to recompile from the raw JSON; the compiled form holds lazy matchers.
-                    for r in rs.rules.iter().flatten() {
+                    for r in rs.rules.iter().flatten().filter(|r| !off.contains(&r.id)) {
                         if let Some(c) = compile_rule(&id, &rs.id, &r.raw) {
                             rules.push(c);
                         }
@@ -322,6 +347,9 @@ impl DnrEngine {
         let mut wanted = HashSet::new();
         for r in &rules {
             wanted.insert(DnrEvent::OnBeforeRequest);
+            if r.needs_response() {
+                wanted.insert(DnrEvent::OnHeadersReceived);
+            }
             if r.kind == "modifyHeaders" {
                 let a = r.raw.get("action");
                 let has = |k: &str| a.and_then(|a| a.get(k)).and_then(|l| l.as_array()).is_some_and(|l| !l.is_empty());
@@ -503,7 +531,7 @@ impl DnrEngine {
         let Some(res) = self.decide(&q, &d.frame_chain, true) else { return RequestOutcome::Pass };
         self.remember(&q, d.frame_chain.first().copied(), &res.frame_allows);
         if let Some((ext, set, id)) = &res.rule {
-            self.record(&q, &[(ext.clone(), set.clone(), *id)]);
+            self.record(&q, d, &[(ext.clone(), set.clone(), *id)]);
         }
         let ext = res.rule.as_ref().map(|r| r.0.clone());
         match res.action {
@@ -530,21 +558,59 @@ impl DnrEngine {
             return None;
         }
         let used: Vec<_> = res.used.iter().filter(|u| u.3).map(|u| (u.0.clone(), u.1.clone(), u.2)).collect();
-        self.record(&q, &used);
+        self.record(&q, d, &used);
         let input: Vec<(String, Vec<String>)> = d.request_headers.iter().map(|(k, v)| (k.clone(), vec![v.clone()])).collect();
         Some(apply_header_ops(&input, &res.request_headers, false).into_iter().map(|(k, v)| (k, v.join(", "))).collect())
     }
 
     /// Hook for incoming headers: the new response headers, or None to keep them.
     pub fn received_headers(&mut self, d: &RequestDetails) -> Option<Vec<(String, Vec<String>)>> {
-        let q = Self::request(d)?;
+        let mut q = Self::request(d)?;
+        q.response_headers = Some(d.response_headers.clone());
         let res = self.decide(&q, &d.frame_chain, false)?;
         if res.response_headers.is_empty() || d.response_headers.is_empty() {
             return None;
         }
         let used: Vec<_> = res.used.iter().filter(|u| u.4).map(|u| (u.0.clone(), u.1.clone(), u.2)).collect();
-        self.record(&q, &used);
+        self.record(&q, d, &used);
         Some(apply_header_ops(&d.response_headers, &res.response_headers, true))
+    }
+
+    /// Hook for the response: block or redirect by the rules that look at the response headers (`responseHeaders`,
+    /// `excludedResponseHeaders`). Rules that do not look at them were applied when the request started.
+    pub fn headers_received(&mut self, d: &RequestDetails) -> RequestOutcome {
+        let Some(mut q) = Self::request(d) else { return RequestOutcome::Pass };
+        q.response_headers = Some(d.response_headers.clone());
+        let matches: Vec<&CompiledRule> = self.index.matching(&q).into_iter().filter(|r| r.needs_response() && r.kind != "modifyHeaders").collect();
+        if matches.is_empty() {
+            return RequestOutcome::Pass;
+        }
+        let rank = |e: &str| -(self.exts.get(e).map(|x| x.seq as i64).unwrap_or(0));
+        let can_act = |r: &CompiledRule| self.can_act(r, &q);
+        let res = resolve(&matches, &q, &ResolveContext { rank: &rank, frame_allows: None, can_act: &can_act });
+        let target = match (res.action, res.rule) {
+            (Action::Redirect, Some(r)) => redirect_target(r, &q),
+            _ => None,
+        };
+        let rule = res.rule.map(|r| (r.ext.clone(), r.set.clone(), r.id));
+        let action = res.action;
+        let Some((ext, set, id)) = rule else { return RequestOutcome::Pass };
+        match action {
+            Action::Block => {
+                self.record(&q, d, &[(ext.clone(), set, id)]);
+                self.count(q.tab_id, Some(&ext), 1);
+                RequestOutcome::Cancel
+            }
+            Action::Redirect => match target {
+                Some(url) => {
+                    self.record(&q, d, &[(ext.clone(), set, id)]);
+                    self.count(q.tab_id, Some(&ext), 1);
+                    RequestOutcome::Redirect(url)
+                }
+                None => RequestOutcome::Pass,
+            },
+            _ => RequestOutcome::Pass,
+        }
     }
 
     /// A tab was destroyed: forget what the engine kept for it.
@@ -642,9 +708,22 @@ impl DnrEngine {
         Ok((guaranteed + GLOBAL_STATIC_RULES - used).max(0))
     }
 
-    fn record(&mut self, q: &DnrRequest, rules: &[(String, String, i64)]) {
+    fn record(&mut self, q: &DnrRequest, d: &RequestDetails, rules: &[(String, String, i64)]) {
         let time = self.now_ms;
         for (ext, set, id) in rules {
+            if self.exts.get(ext).is_some_and(|x| x.debug && x.feedback) {
+                let main = q.resource_type == "main_frame";
+                let mut request = json!({
+                    "requestId": d.request_id.clone().unwrap_or_else(|| "0".into()),
+                    "url": q.url, "method": q.method.to_uppercase(), "type": q.resource_type, "tabId": q.tab_id,
+                    "frameId": d.frame_id.unwrap_or(if main { 0 } else { -1 }),
+                    "parentFrameId": d.parent_frame_id.unwrap_or(-1),
+                });
+                if let Some(i) = &q.initiator {
+                    request["initiator"] = json!(i);
+                }
+                self.debug_events.push((ext.clone(), json!({ "request": request, "rule": { "ruleId": id, "rulesetId": set } })));
+            }
             if !self.exts.get(ext).is_some_and(|x| x.feedback) {
                 continue;
             }
@@ -664,10 +743,36 @@ impl DnrEngine {
         }
     }
 
+    /// `updateStaticRules`: turns rules of a static ruleset off and on.
+    pub fn update_static_rules(&mut self, ext: &str, options: &Value) -> ApiResult<()> {
+        let x = self.state(ext)?;
+        let version = x.version.clone();
+        let ruleset = options.get("rulesetId").and_then(|r| r.as_str()).unwrap_or("");
+        if !x.rulesets.iter().any(|r| r.id == ruleset) {
+            return Err(ApiError::new(format!("Invalid ruleset id: {ruleset}.")));
+        }
+        let ids = |k: &str| -> Vec<i64> { options.get(k).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|n| n.as_i64()).collect()).unwrap_or_default() };
+        let limit = dnr_constants()["MAX_NUMBER_OF_DISABLED_STATIC_RULES"].as_u64().unwrap_or(5000) as usize;
+        self.store.update_disabled_rules(ext, &version, ruleset, &ids("disableRuleIds"), &ids("enableRuleIds"), limit)?;
+        self.rebuild();
+        Ok(())
+    }
+
+    /// `getDisabledRuleIds`.
+    pub fn get_disabled_rule_ids(&self, ext: &str, options: &Value) -> ApiResult<Vec<i64>> {
+        let x = self.state(ext)?;
+        let ruleset = options.get("rulesetId").and_then(|r| r.as_str()).unwrap_or("");
+        if !x.rulesets.iter().any(|r| r.id == ruleset) {
+            return Err(ApiError::new(format!("Invalid ruleset id: {ruleset}.")));
+        }
+        Ok(self.store.disabled_rules(ext, &x.version, ruleset).into_iter().collect())
+    }
+
     /// `getMatchedRules`.
     pub fn matched(&self, ext: &str, filter: &Value) -> ApiResult<Value> {
         let x = self.state(ext)?;
-        if !x.feedback {
+        // `activeTab` is enough for the rules matched in one tab.
+        if !x.feedback && !(x.active_tab && filter.get("tabId").and_then(|t| t.as_i64()).is_some()) {
             return Err(ApiError::new("The 'declarativeNetRequestFeedback' permission is required."));
         }
         let min = filter.get("minTimeStamp").and_then(|m| m.as_f64()).unwrap_or(0.0);
@@ -747,6 +852,8 @@ impl DnrEngine {
             "declarativeNetRequest.isRegexSupported" => Ok(regex_support(&arg(0))),
             "declarativeNetRequest.getEnabledRulesets" => self.get_enabled_rulesets(ext).map(|v| json!(v)),
             "declarativeNetRequest.updateEnabledRulesets" => self.update_enabled_rulesets(ext, &arg(0)).map(|_| Value::Null),
+            "declarativeNetRequest.updateStaticRules" => self.update_static_rules(ext, &arg(0)).map(|_| Value::Null),
+            "declarativeNetRequest.getDisabledRuleIds" => self.get_disabled_rule_ids(ext, &arg(0)).map(|v| json!(v)),
             "declarativeNetRequest.getAvailableStaticRuleCount" => self.available_static_rules(ext).map(|n| json!(n)),
             "declarativeNetRequest.getMatchedRules" => self.matched(ext, &arg(0)),
             "declarativeNetRequest.testMatchOutcome" => self.test_outcome(ext, &arg(0)),
@@ -871,6 +978,104 @@ mod tests {
         let again = DnrStore::new(dir.path().join("dnr.json"));
         assert_eq!(again.enabled_rulesets(ID, "1.0"), Some(vec!["extra".to_string()]));
         assert_eq!(again.enabled_rulesets(ID, "2.0"), None);
+    }
+
+    #[test]
+    fn static_rules_can_be_turned_off_and_on_and_the_choice_persists_per_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = setup(dir.path(), ruleset_ext(dir.path()));
+        t.engine.rebuild();
+        assert_eq!(t.call("getDisabledRuleIds", vec![json!({ "rulesetId": "ads" })]).unwrap(), json!([]));
+        t.call("updateStaticRules", vec![json!({ "rulesetId": "ads", "disableRuleIds": [1, 99] })]).unwrap();
+        assert_eq!(t.call("getDisabledRuleIds", vec![json!({ "rulesetId": "ads" })]).unwrap(), json!([1, 99]));
+        assert_eq!(t.engine.before_request(&details("https://ads.example/a.js")), RequestOutcome::Pass);
+        t.engine.store.flush();
+        let again = DnrStore::new(dir.path().join("dnr.json"));
+        assert_eq!(again.disabled_rules(ID, "1.0", "ads").into_iter().collect::<Vec<_>>(), vec![1, 99]);
+        assert!(again.disabled_rules(ID, "2.0", "ads").is_empty(), "an update forgets the choice");
+        t.call("updateStaticRules", vec![json!({ "rulesetId": "ads", "enableRuleIds": [1, 99] })]).unwrap();
+        assert_eq!(t.engine.before_request(&details("https://ads.example/a.js")), RequestOutcome::Cancel);
+        assert!(t.call("updateStaticRules", vec![json!({ "rulesetId": "nope" })]).is_err());
+        assert!(t.call("getDisabledRuleIds", vec![json!({ "rulesetId": "nope" })]).is_err());
+    }
+
+    #[test]
+    fn too_many_disabled_static_rules_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = setup(dir.path(), ruleset_ext(dir.path()));
+        let ids: Vec<i64> = (1..=5001).collect();
+        let err = t.call("updateStaticRules", vec![json!({ "rulesetId": "ads", "disableRuleIds": ids })]).unwrap_err();
+        assert!(err.0.contains("exceeds the limit"));
+        assert_eq!(t.call("getDisabledRuleIds", vec![json!({ "rulesetId": "ads" })]).unwrap(), json!([]));
+    }
+
+    #[test]
+    fn rule_matches_are_raised_as_debug_events_only_for_unpacked_extensions_with_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = setup(dir.path(), bare(dir.path()));
+        t.add(RuleKind::Dynamic, vec![block(7, "||example.com^")]);
+        t.engine.rebuild();
+        let mut d = details("https://example.com/x.js");
+        d.request_id = Some("42".into());
+        assert_eq!(t.engine.before_request(&d), RequestOutcome::Cancel);
+        assert!(t.engine.take_debug_events().is_empty(), "packed extensions get none");
+        t.engine.set_unpacked(ID, true);
+        assert_eq!(t.engine.before_request(&d), RequestOutcome::Cancel);
+        let ev = t.engine.take_debug_events();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].0, ID);
+        assert_eq!(ev[0].1["rule"], json!({ "ruleId": 7, "rulesetId": "_dynamic" }));
+        assert_eq!(ev[0].1["request"]["requestId"], "42");
+        assert_eq!(ev[0].1["request"]["url"], "https://example.com/x.js");
+        assert_eq!(ev[0].1["request"]["tabId"], 1);
+        // Without the feedback permission nothing is raised.
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut plain = setup(dir2.path(), write_ext(dir2.path(), "one", json!({}), &[]));
+        plain.add(RuleKind::Dynamic, vec![block(7, "||example.com^")]);
+        plain.engine.rebuild();
+        plain.engine.set_unpacked(ID, true);
+        plain.engine.before_request(&d);
+        assert!(plain.engine.take_debug_events().is_empty());
+    }
+
+    #[test]
+    fn matched_rules_need_the_feedback_permission_or_active_tab_with_a_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = setup(dir.path(), write_ext(dir.path(), "one", json!({ "permissions": ["declarativeNetRequest", "activeTab"] }), &[]));
+        assert!(t.call("getMatchedRules", vec![json!({})]).unwrap_err().0.contains("declarativeNetRequestFeedback"));
+        assert!(t.call("getMatchedRules", vec![json!({ "tabId": 1 })]).is_ok());
+    }
+
+    #[test]
+    fn response_header_rules_are_judged_when_the_response_arrives_and_can_redirect_or_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = setup(dir.path(), bare(dir.path()));
+        let cond = json!({ "responseHeaders": [{ "header": "x-bad", "values": ["1"] }] });
+        t.add(
+            RuleKind::Dynamic,
+            vec![
+                block_x(1, "||example.com^", cond.clone()),
+                json!({ "id": 2, "priority": 1, "action": { "type": "redirect", "redirect": { "url": "https://site.org/safe" } }, "condition": { "urlFilter": "||example.com/r", "responseHeaders": [{ "header": "x-r" }] } }),
+            ],
+        );
+        t.engine.rebuild();
+        assert!(t.engine.wanted_events().contains(&DnrEvent::OnHeadersReceived));
+        // Never at the start of the request.
+        assert_eq!(t.engine.before_request(&details("https://example.com/a")), RequestOutcome::Pass);
+        let mut d = details("https://example.com/a");
+        d.response_headers = vec![("X-Bad".into(), vec!["1".into()])];
+        assert_eq!(t.engine.headers_received(&d), RequestOutcome::Cancel);
+        d.response_headers = vec![("X-Bad".into(), vec!["2".into()])];
+        assert_eq!(t.engine.headers_received(&d), RequestOutcome::Pass);
+        let mut r = details("https://example.com/r");
+        r.response_headers = vec![("x-r".into(), vec![])];
+        assert_eq!(t.engine.headers_received(&r), RequestOutcome::Redirect("https://site.org/safe".into()));
+        // Rules without response conditions are not applied twice.
+        t.add(RuleKind::Dynamic, vec![block(3, "||example.com/plain")]);
+        t.engine.rebuild();
+        let mut p = details("https://example.com/plain");
+        p.response_headers = vec![("a".into(), vec!["b".into()])];
+        assert_eq!(t.engine.headers_received(&p), RequestOutcome::Pass);
     }
 
     #[test]

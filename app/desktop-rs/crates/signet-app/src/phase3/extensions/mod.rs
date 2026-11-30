@@ -33,6 +33,7 @@ mod shared;
 mod sidepanel;
 mod tabhost;
 mod ops_auth_window;
+mod ops_headers;
 mod ops_external;
 mod ops_native;
 mod ui;
