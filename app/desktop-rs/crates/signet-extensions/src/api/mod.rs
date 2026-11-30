@@ -230,6 +230,10 @@ fn gate(host: &ExtensionHost, call: &Call, method: &str) -> Result<Gated, String
     let access = host.access_of(&call.extension_id, &manifest);
     let page = host.page_type_of(&call.extension_id, &call.context);
     let kind = call.context.kind;
+    // Which namespaces this kind of context may reach at all (content scripts: runtime, storage, i18n, extension, dom).
+    if !crate::isolation::method_allowed(kind, method) {
+        return Err(errors::not_available(method));
+    }
     if let Some(perms) = ns.internal(method) {
         if kind == crate::context_kind::ContextKind::WebPage {
             return Err(errors::not_available(method));
@@ -294,6 +298,11 @@ pub(crate) fn dispatch(host: &mut ExtensionHost, call: Call, tabs: &dyn TabHost)
     let method = call.method.as_str().unwrap_or("").to_string();
     match gate(host, &call, &method) {
         Err(e) => fx.push(Effect::Reply { call_id: call.id, result: CrxResult::err(e) }),
+        // A tab or window opened on `javascript:` would run code in a page with the extension's say-so: Chrome's text.
+        Ok(_) if crate::isolation::screen_call(&method, &call.args).is_err() => {
+            let why = crate::isolation::screen_call(&method, &call.args).err().unwrap_or_default();
+            fx.push(Effect::Reply { call_id: call.id, result: CrxResult::err(why) });
+        }
         Ok(g) => {
             let args: Vec<Value> = call.args.as_array().cloned().unwrap_or_default();
             let cx = CallCx { call: &call, ext: &call.extension_id, ctx: &call.context, page: g.page, manifest: &g.manifest, access: &g.access, tabs };

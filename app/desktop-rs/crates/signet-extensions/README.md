@@ -364,10 +364,10 @@ knows nothing about (first run, old installer) behaves as before.
 `documentLifecycle`; messages posted on a port before the peer accepted are kept; a port nobody accepts disconnects with
 `runtime.lastError`. `runtime.getContexts` reports `POPUP` for the popup and `TAB` with `tabId` for pages in a tab.
 
-Known gaps of this layer: a sleeping worker is not started for an external message,
-offscreen pages are gated as `offscreen_extension` by the host but the page script still builds the full `chrome` object (the
-app does not tell the script it is an offscreen document yet), `side_panel` pages are `Tab` pages for the gate, and
-`chrome.userScripts` is always available (the host answers the delegated check with `true`).
+Known gaps of this layer: a sleeping worker is not started for an external message, user script messaging has no
+bridge yet, and `chrome.userScripts` is always available (the host answers the delegated check with `true`). Offscreen
+pages and side panels are told apart by the app (`Shared::set_view_role`; the side panel view must call it), so the binder
+(`context.type`) and the gate agree.
 
 ## 10. Isolation
 
@@ -407,19 +407,20 @@ frames (DevTools frame ids; a world that does not exist is created from the `bas
 - `isolation::resolve_sender(shared, view, frame_url, frame_id, msg, PageHints) -> Option<Resolved>` gives the true
   `ContextKind` (`Worker`, `ExtensionPage`, `ContentScript`, `UserScript`; `WebPage` never gets through), the `PageType`
   of extension pages (`Background`, `Popup`, `Tab`, `Options`, `SidePanel`, `Offscreen`; sandboxed pages are refused), the
-  extension, the context id and the unwrapped call. `events.rs::ext_sender` should call it instead of its own logic and put
-  `kind` in `ApiContext`.
+  extension, the context id and the unwrapped call. `events.rs::ext_sender` calls it and puts `kind` and `page_type` in
+  `ApiContext`; the hints (popup, offscreen, side panel) come from `Shared::page_hints(view)`.
 - `bridge::unwrap_content_ex` is the same for envelopes only. `signet_extensions::isolation::method_allowed(kind, method)`
-  is the table of who may call what (content scripts: `runtime`, `storage`, `i18n`, `extension`, `dom`; user scripts: their
-  messaging only); it is already applied when an envelope is opened, the dispatcher should apply it for every kind.
+  is the table of who may call what (content scripts: `runtime`, `storage`, `i18n`, `extension`, `dom`; user scripts and web
+  pages: their messaging only); it is applied when an envelope is opened and again by the dispatcher gate for every kind
+  (`chrome.<member> is not available in this context.`, before the schema check).
 - `isolation::set_file_access(data_dir, ext, allowed)` is the "Allow access to file URLs" toggle (kept in
   `extension-file-access.json`); `signet_extensions::isolation::file_scheme_allowed(ext)` must back
-  `extension.isAllowedFileSchemeAccess`. Without the toggle `file:` frames are not injected (`contentscripts::scripts_for`,
+  `extension.isAllowedFileSchemeAccess` (answered by the host, `api/runtime.rs`). Without the toggle `file:` frames are not injected (`contentscripts::scripts_for`,
   `scripting::dynamic_applies`, `scripting::frame_access_error`). Pages of extensions are never injectable by content
   scripts, and `executeScript` only enters the extension's own pages.
 - `isolation::screen_call(method, args)` returns Chrome's message ("I'm sorry. I'm afraid I can't do that.") for
-  `tabs.create`, `tabs.update` and `windows.create` with a `javascript:` URL. `bridge::parse_message` already turns such a call
-  into `runtime.__refused`; the entry points in `effects.rs` should call `screen_call` too, to answer with Chrome's text.
+  `tabs.create`, `tabs.update` and `windows.create` with a `javascript:` URL. The dispatcher calls it after the gate for
+  every context, so the answer is Chrome's text whatever the entry point (envelopes included).
 
 ### Extension files
 
@@ -450,6 +451,28 @@ COOP when declared. `use_dynamic_url` resources are also served under a session 
   emulation evaluates files); other extension pages never do.
 - **Fallback.** If CDP cannot be set up (an error answer), content scripts of that tab do not run: there is no silent
   fallback to the page's world. The page's own world never gets `chrome`.
+
+### Manual test checklist (needs the running app)
+
+Not covered by the tests above; try with an unpacked extension that has a content script, a popup, an options page, an
+offscreen document, a sandbox page and a `userScripts` registration.
+
+1. Content script on an `https` page: `chrome.storage.local.set/get` and `chrome.runtime.sendMessage` work;
+   `typeof chrome.tabs` and `typeof chrome.cookies` are `undefined`; the page's own console has no `chrome.runtime.id`.
+2. From the content script world, forge a call (`__signetPost("signet-crx", ...)` in the page's main world): nothing happens.
+3. Background `chrome.tabs.create({url: "javascript:alert(1)"})`, `chrome.tabs.update` and `chrome.windows.create` with the
+   same URL: each rejects with "I'm sorry. I'm afraid I can't do that." and no tab or window opens.
+4. Popup, options page and an extension tab page: all of `chrome.tabs`, `chrome.storage`, `chrome.runtime` work.
+   `chrome.runtime.getContexts({})` reports `POPUP`, `TAB` and `OFFSCREEN_DOCUMENT` for the right pages.
+5. Offscreen document (`chrome.offscreen.createDocument`): `chrome.runtime.sendMessage` works, `typeof chrome.tabs` is
+   `undefined`; a forged `tabs.query` call is refused.
+6. Sandbox page: no `chrome` object, nothing it posts reaches the host.
+7. `chrome.extension.isAllowedFileSchemeAccess()` is `false` by default; after `isolation::set_file_access(.., true)` (no UI
+   yet) it is `true` and content scripts run on a `file://` page, and stop again when switched off.
+8. Side panel (once a view for it exists and calls `Shared::set_view_role(view, PageType::SidePanel)`): it behaves as a tab
+   page for `chrome.tabs` and is listed as `SIDE_PANEL` by `runtime.getContexts`.
+9. With `SIGNET_DEBUG_EXT=1`, check the `[ext-call]` lines: a content script call of `tabs.query` shows
+   `-> ERROR chrome.tabs.query is not available in this context.` and storage calls show no error.
 
 ## 11. tabs, windows, tabGroups
 

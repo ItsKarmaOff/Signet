@@ -106,7 +106,7 @@ pub fn route(world: &str, js: &str) -> String {
 }
 
 /// Which bridge methods a context may call. Chrome gives content scripts only `runtime`, `storage`, `i18n`, `extension`
-/// and `dom`; a user script gets nothing but its own messaging; a web page gets nothing (externally_connectable aside).
+/// and `dom`; a user script gets nothing but its own messaging; a web page gets its externally_connectable messaging only.
 /// Internal methods start with `__` or `runtime.__`.
 pub fn method_allowed(kind: ContextKind, method: &str) -> bool {
     match kind {
@@ -119,7 +119,8 @@ pub fn method_allowed(kind: ContextKind, method: &str) -> bool {
             matches!(top, "runtime" | "storage" | "i18n" | "extension" | "dom") && method.contains('.')
         }
         ContextKind::UserScript => matches!(method, "runtime.sendMessage" | "runtime.connect" | "runtime.__reply" | "runtime.__portPost" | "runtime.__portClose" | "runtime.__accept" | "runtime.__decline"),
-        ContextKind::WebPage => false,
+        // A web page: only externally_connectable messaging (the manifest decides which pages in the dispatcher).
+        ContextKind::WebPage => matches!(method, "runtime.sendMessage" | "runtime.connect" | "runtime.__reply" | "runtime.__portPost" | "runtime.__portClose" | "runtime.__accept" | "runtime.__decline"),
     }
 }
 
@@ -523,7 +524,7 @@ mod tests {
             assert!(!ok(bad), "{bad}");
         }
         assert!(method_allowed(ContextKind::Worker, "tabs.query") && method_allowed(ContextKind::ExtensionPage, "cookies.getAll"));
-        assert!(!method_allowed(ContextKind::WebPage, "runtime.sendMessage"));
+        assert!(method_allowed(ContextKind::WebPage, "runtime.sendMessage") && !method_allowed(ContextKind::WebPage, "storage.local.get") && !method_allowed(ContextKind::WebPage, "__listen"));
         assert!(method_allowed(ContextKind::UserScript, "runtime.sendMessage") && !method_allowed(ContextKind::UserScript, "storage.local.get"));
     }
 

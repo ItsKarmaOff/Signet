@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use signet_extensions::context_kind::PageType;
 use signet_extensions::host::{Effect, ExtensionHost};
 use signet_web::ViewId;
 
@@ -40,6 +41,8 @@ pub struct Shared {
     pub popup_view: AtomicU64,
     /// Views to the extension's tab number, refreshed by the main thread.
     pub view_tab: RwLock<HashMap<ViewId, i64>>,
+    /// Views that host a special extension page (offscreen document, side panel), set by whoever opens the view.
+    pub view_roles: RwLock<HashMap<ViewId, PageType>>,
     /// webRequest, webNavigation and downloads plumbing (see `webapis`).
     pub web: super::webapis::WebShared,
 }
@@ -56,7 +59,31 @@ impl Shared {
             dnr_on: AtomicBool::new(false),
             popup_view: AtomicU64::new(0),
             view_tab: RwLock::new(HashMap::new()),
+            view_roles: RwLock::new(HashMap::new()),
             web: Default::default(),
+        }
+    }
+
+    /// Records what an extension view is for (call it right after creating the view, before it loads).
+    pub fn set_view_role(&self, view: ViewId, role: PageType) {
+        if let Ok(mut m) = self.view_roles.write() {
+            m.insert(view, role);
+        }
+    }
+
+    pub fn clear_view_role(&self, view: ViewId) {
+        if let Ok(mut m) = self.view_roles.write() {
+            m.remove(&view);
+        }
+    }
+
+    /// What the frames of `view` are, as far as the frame alone cannot say.
+    pub fn page_hints(&self, view: ViewId) -> super::isolation::PageHints {
+        let role = self.view_roles.read().ok().and_then(|m| m.get(&view).copied());
+        super::isolation::PageHints {
+            is_popup: self.popup_view.load(Ordering::Relaxed) == view.0,
+            is_offscreen: role == Some(PageType::Offscreen),
+            is_side_panel: role == Some(PageType::SidePanel),
         }
     }
 

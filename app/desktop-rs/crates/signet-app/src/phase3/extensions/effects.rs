@@ -453,6 +453,7 @@ impl Core {
                 if let Some(rt) = self.phase3.extensions.rt.as_mut() {
                     rt.offscreen.insert(v.id(), ext);
                 }
+                shared.set_view_role(v.id(), signet_extensions::context_kind::PageType::Offscreen);
             }
             Err(e) => {
                 let fx = shared.host().offscreen_failed(&ext, &e.to_string());

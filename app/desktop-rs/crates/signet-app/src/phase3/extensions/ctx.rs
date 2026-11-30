@@ -16,18 +16,25 @@ pub enum Kind {
     Page,
     /// A content script group in a web page.
     Content,
+    /// A user script world (`chrome.userScripts`).
+    User,
+    /// An ordinary web page (only `externally_connectable` messaging).
+    Web,
 }
 
 impl Kind {
     /// The context kind the extension host gates API calls with (`ExtensionHost::call`). The single place that maps what the
     /// app knows about a frame to what the host judges: a new kind of context (a user script world, an
     /// `externally_connectable` web page) adds its variant here and nowhere in the host.
+    #[allow(dead_code)]
     pub fn context_kind(self) -> signet_extensions::context_kind::ContextKind {
         use signet_extensions::context_kind::ContextKind;
         match self {
             Kind::Worker => ContextKind::Worker,
             Kind::Page => ContextKind::ExtensionPage,
             Kind::Content => ContextKind::ContentScript,
+            Kind::User => ContextKind::UserScript,
+            Kind::Web => ContextKind::WebPage,
         }
     }
 
@@ -36,6 +43,8 @@ impl Kind {
             Kind::Worker => "worker",
             Kind::Page => "page",
             Kind::Content => "content",
+            Kind::User => "user",
+            Kind::Web => "web",
         }
     }
 }
@@ -139,6 +148,15 @@ mod tests {
 
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn every_kind_maps_to_its_context_kind() {
+        use signet_extensions::context_kind::ContextKind as K;
+        let all = [(Kind::Worker, K::Worker), (Kind::Page, K::ExtensionPage), (Kind::Content, K::ContentScript), (Kind::User, K::UserScript), (Kind::Web, K::WebPage)];
+        for (kind, want) in all {
+            assert_eq!(kind.context_kind(), want);
+        }
+    }
 
     #[test]
     fn a_new_document_replaces_the_context_of_its_frame() {

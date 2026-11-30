@@ -10,7 +10,7 @@ use signet_extensions::crx::is_store_url;
 use signet_extensions::host::Call;
 use signet_web::{ViewId, WebEvent};
 
-use super::bridge::{extension_id_of, frame_number, parse_message, tab_number, unwrap_content, Msg, SIZE_CHANNEL};
+use super::bridge::{frame_number, parse_message, tab_number, Msg, SIZE_CHANNEL};
 use super::ctx::Kind;
 use super::ops_native;
 use super::shared::{Inbox, Shared};
@@ -74,6 +74,7 @@ impl Core {
 
     fn ext_view_closed(&mut self, shared: &Arc<Shared>, view: ViewId) {
         self.ext_script_view_closed(shared, view);
+        shared.clear_view_role(view);
         let closed = shared.ctxs().remove_view(view);
         {
             let mut host = shared.host();
@@ -188,20 +189,13 @@ impl Core {
         }
     }
 
-    /// Who sent the message: the extension and the context come from the frame the browser saw, never from the payload.
+    /// Who sent the message: the extension, the context kind and the page type come from the frame the browser saw (and
+    /// from the engine for isolated worlds), never from the payload. A web page's own world gets nothing.
     fn ext_sender(&self, shared: &Shared, view: ViewId, frame_url: &str, frame_id: &str, msg: &Msg) -> Option<(String, ApiContext, Msg)> {
-        if let Some(ext) = extension_id_of(frame_url) {
-            let ctxs = shared.ctxs();
-            let c = ctxs.page_of(view, frame_id).filter(|c| c.ext == ext)?;
-            return Some((ext, ApiContext::new(c.kind.context_kind(), &c.id, frame_url), msg.clone()));
-        }
-        // A content script in a web page: the envelope names the extension and the context id; both must match what
-        // was registered for this very frame.
-        let (ext, ctx_id, inner) = unwrap_content(msg)?;
-        let ctxs = shared.ctxs();
-        let c = ctxs.get(&ctx_id).filter(|c| c.kind == Kind::Content && c.ext == ext && c.view == view && c.frame == frame_id)?;
-        // Real kind: the host refuses privileged APIs to content scripts.
-        Some((ext, ApiContext::new(c.kind.context_kind(), &c.id, frame_url), inner))
+        let r = super::isolation::resolve_sender(shared, view, frame_url, frame_id, msg, shared.page_hints(view))?;
+        let mut cx = ApiContext::new(r.kind, &r.context_id, frame_url);
+        cx.page_type = r.page_type;
+        Some((r.extension_id, cx, r.msg))
     }
 
     /// The page script could not know its tab (the view may not have been registered yet): fill it in.

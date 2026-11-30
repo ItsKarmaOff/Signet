@@ -19,10 +19,10 @@ impl ApiNamespace for Extension {
         vec!["extension.isAllowedIncognitoAccess".into(), "extension.isAllowedFileSchemeAccess".into()]
     }
 
-    fn call(&self, _: &mut ExtensionHost, _: &CallCx<'_>, method: &str, _: &[Value], _: &mut Vec<Effect>) -> Reply {
+    fn call(&self, _: &mut ExtensionHost, cx: &CallCx<'_>, method: &str, _: &[Value], _: &mut Vec<Effect>) -> Reply {
         match method {
             "extension.isAllowedIncognitoAccess" => Reply::json(Value::Bool(false)),
-            "extension.isAllowedFileSchemeAccess" => Reply::json(Value::Bool(true)),
+            "extension.isAllowedFileSchemeAccess" => Reply::json(Value::Bool(crate::isolation::file_scheme_allowed(cx.ext))),
             _ => Reply::err(errors::not_supported(method)),
         }
     }

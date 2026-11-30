@@ -173,7 +173,6 @@ fn message(s: &Shared, m: &IsolatedMessage) -> Option<(String, String)> {
 
 /// Where an extension page is shown, which the frame alone does not say.
 #[derive(Clone, Copy, Debug, Default)]
-#[allow(dead_code)]
 pub struct PageHints {
     pub is_popup: bool,
     pub is_offscreen: bool,
@@ -182,7 +181,6 @@ pub struct PageHints {
 
 /// The true sender of a bridge message.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct Resolved {
     pub extension_id: String,
     pub context_id: String,
@@ -199,7 +197,6 @@ pub struct Resolved {
 /// - a call from an isolated world: the envelope must carry the app's key and the method must be one that world may call;
 ///   the answer says `ContentScript` or `UserScript`;
 /// - anything else (a web page's own world, a forged envelope): `None`.
-#[allow(dead_code)]
 pub fn resolve_sender(shared: &Shared, view: ViewId, frame_url: &str, frame_id: &str, msg: &Msg, hints: PageHints) -> Option<Resolved> {
     if let Some(ext) = extension_id_of(frame_url) {
         let (kind, ctx_id, rel) = {
