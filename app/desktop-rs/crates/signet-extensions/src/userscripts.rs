@@ -235,7 +235,9 @@ impl UserScript {
         if list.is_empty() {
             return None;
         }
-        Some((cs.run_at, format!("(function(){{\n{}\n}})();", list.join(";\n"))))
+        // MAIN scripts run in the page's world; the others in their own USER_SCRIPT world (see `isolation`).
+        let world = if self.world == "MAIN" { crate::isolation::WorldTag::Main } else { crate::isolation::WorldTag::User(self.world_id.clone()) };
+        Some((cs.run_at, crate::isolation::tag_js(&world, &format!("(function(){{\n{}\n}})();", list.join(";\n")))))
     }
 }
 
@@ -421,7 +423,7 @@ mod tests {
         let f = FrameContext { url: "https://a.test/p", is_main_frame: true, fallback_url: None };
         let (run, js) = s.scripts[0].injection(d.path(), ID, &f, &access(), None).unwrap();
         assert_eq!(run, RunAt::DocumentStart);
-        assert!(js.starts_with("(function(){") && js.contains("var x=1;") && js.contains("window.U=1;") && !js.contains("chrome,"));
+        assert!(js.starts_with("/*@signet-world:user:*/(function(){") && js.contains("var x=1;") && js.contains("window.U=1;") && !js.contains("chrome,"));
         assert!(s.scripts[0].injection(d.path(), ID, &f, &access(), Some(RunAt::DocumentEnd)).is_none());
         let other = FrameContext { url: "https://b.test/", is_main_frame: true, fallback_url: None };
         assert!(s.scripts[0].injection(d.path(), ID, &other, &access(), None).is_none());

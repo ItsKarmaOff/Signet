@@ -2,10 +2,11 @@
 //!
 //! CEF (Alloy style) has no extension system, so the web layer injects content scripts itself: for each frame it asks
 //! [`scripts_for`] at `document_start` (and again at `document_end` / `document_idle`), reads the files with
-//! [`ScriptPlan::load`], and executes the string from [`ScriptPlan::js_source`] in the frame. CEF has no isolated worlds
-//! for page scripts, so the `ISOLATED` world is emulated: every script group runs inside its own function scope with a
-//! private `chrome` object (see assets/content-chrome.js). Page globals stay visible (a documented limitation).
+//! [`ScriptPlan::load`], and executes the string from [`ScriptPlan::js_source`] in the frame. `ISOLATED` programs are
+//! tagged (see [`crate::isolation::tag_js`]) so the app runs them in a real isolated world (a CDP world, see the README
+//! section "Isolation"); `MAIN` programs run in the page's world and get no `chrome`.
 
+use crate::isolation::WorldTag;
 use crate::manifest::{ContentScript, Manifest, RunAt, World};
 use crate::urlmatch::MatchPattern;
 use regex::Regex;
@@ -42,6 +43,10 @@ fn is_blank(url: &str) -> bool {
 
 /// Does the content script apply to this frame?
 pub fn applies(cs: &ContentScript, frame: &FrameContext) -> bool {
+    // Pages of extensions are never injectable by a content script, whatever the patterns say.
+    if crate::isolation::is_extension_url(frame.url) {
+        return false;
+    }
     if !frame.is_main_frame && !cs.all_frames {
         return false;
     }
@@ -82,6 +87,11 @@ pub struct ScriptPlan {
 
 /// The scripts of an extension that apply to a frame, optionally only those of one `run_at` phase.
 pub fn scripts_for(extension_id: &str, manifest: &Manifest, frame: &FrameContext, phase: Option<RunAt>) -> Vec<ScriptPlan> {
+    // `file:` needs the user's "Allow access to file URLs" toggle (also for the fallback URL of blank frames).
+    let blocked = |u: &str| !crate::isolation::frame_injectable(extension_id, u, false);
+    if blocked(frame.url) || frame.fallback_url.is_some_and(blocked) {
+        return vec![];
+    }
     manifest
         .content_scripts
         .iter()
@@ -123,9 +133,10 @@ impl ScriptPlan {
         let body: String = scripts.iter().map(|s| format!("{}\n//# sourceURL=chrome-extension://{ext}/{}\n", s.source, s.name)).collect::<Vec<_>>().join(";\n");
         if self.world == World::Main {
             // MAIN world: the script shares the page's globals and gets no `chrome` object.
-            return format!("(function(){{\n{body}\n}})();");
+            return crate::isolation::tag_js(&WorldTag::Main, &format!("(function(){{\n{body}\n}})();"));
         }
-        format!("(function(chrome, browser){{\n{body}\n}})(window.__signetContent && window.__signetContent[{ext:?}], window.__signetContent && window.__signetContent[{ext:?}]);")
+        let call = format!("(function(chrome, browser){{\n{body}\n}})(window.__signetContent && window.__signetContent[{ext:?}], window.__signetContent && window.__signetContent[{ext:?}]);");
+        crate::isolation::tag_js(&WorldTag::Isolated, &call)
     }
 
     /// The JS that injects the stylesheets of the plan as `<style>` elements (document_start safe: waits for a root).
@@ -213,12 +224,27 @@ mod tests {
         let (js, css) = plans[0].load(d.path());
         assert_eq!(js.len(), 1, "missing files are skipped");
         let src = plans[0].js_source(&js);
-        assert!(src.starts_with("(function(chrome, browser){") && src.contains("var x = 1;") && src.contains(&format!("sourceURL=chrome-extension://{ID}/a.js")));
+        assert!(src.starts_with("/*@signet-world:isolated*/(function(chrome, browser){") && src.contains("var x = 1;") && src.contains(&format!("sourceURL=chrome-extension://{ID}/a.js")));
         assert!(src.contains(&format!("window.__signetContent[\"{ID}\"]")));
         let main_src = plans[1].js_source(&plans[1].load(d.path()).0);
-        assert!(main_src.starts_with("(function(){") && !main_src.contains("__signetContent"));
+        assert!(main_src.starts_with("/*@signet-world:main*/(function(){") && !main_src.contains("__signetContent"));
         let style = plans[0].css_source(&css);
         assert!(style.contains("body{color:red}") && style.contains("createElement('style')"));
         assert!(plans[0].js_source(&[]).is_empty() && plans[0].css_source(&[]).is_empty());
+    }
+
+    #[test]
+    fn extension_pages_and_gated_file_urls_are_not_injected() {
+        let id2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let m = manifest(json!([{ "matches": ["<all_urls>"], "js": ["a.js"], "all_frames": true }]));
+        assert!(scripts_for(ID, &m, &main(&format!("chrome-extension://{ID}/p.html")), None).is_empty());
+        assert!(scripts_for(ID, &m, &main(&format!("signet-extension://{id2}/p.html")), None).is_empty());
+        let file_ext = "ccccccccccccccccccccccccccccccc1";
+        assert!(scripts_for(file_ext, &m, &main("file:///tmp/a.html"), None).is_empty());
+        crate::isolation::set_file_scheme_allowed(file_ext, true);
+        assert_eq!(scripts_for(file_ext, &m, &main("file:///tmp/a.html"), None).len(), 1);
+        crate::isolation::set_file_scheme_allowed(file_ext, false);
+        assert!(scripts_for(file_ext, &m, &main("file:///tmp/a.html"), None).is_empty());
+        assert_eq!(scripts_for(ID, &m, &main("https://x.test/"), None).len(), 1);
     }
 }
