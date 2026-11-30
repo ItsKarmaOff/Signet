@@ -47,6 +47,7 @@ impl PowerState {
         }
     }
 
+    #[cfg(test)]
     pub fn held(&self) -> Option<KeepAwake> {
         self.held
     }
