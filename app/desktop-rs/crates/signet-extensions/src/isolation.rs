@@ -272,6 +272,29 @@ pub fn match_frames(cef: &[(String, bool)], isolated: &[(String, bool)]) -> Vec<
         .collect()
 }
 
+/// The URLs an extension call asks the browser to open or navigate to (`tabs.create`, `tabs.update`, `windows.create`),
+/// wherever the call puts them: a property object first or second, a string or a list.
+pub fn navigation_urls(method: &str, args: &Value) -> Vec<String> {
+    if !matches!(method, "tabs.create" | "tabs.update" | "windows.create") {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for a in args.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        match a.get("url") {
+            Some(Value::String(u)) => out.push(u.clone()),
+            Some(Value::Array(l)) => out.extend(l.iter().filter_map(|u| u.as_str().map(String::from))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Refuses a call that would navigate a tab to a `javascript:` URL (it would run code in the page with the extension's
+/// say-so). `Err` holds Chrome's message.
+pub fn screen_call(method: &str, args: &Value) -> Result<(), String> {
+    navigation_urls(method, args).iter().try_for_each(|u| check_extension_navigation(u))
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Pages of extensions: web accessible resources, CSP
 
@@ -554,6 +577,22 @@ mod tests {
         }
         for ok in ["https://x.test/", "about:blank", "chrome-extension://a/b.html", "data:text/html,hi", "page.html", "https://x.test/?u=javascript:1"] {
             assert!(check_extension_navigation(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn calls_that_navigate_to_javascript_urls_are_screened() {
+        let bad = [
+            ("tabs.update", json!([{ "url": "javascript:alert(1)" }])),
+            ("tabs.update", json!([5, { "url": "JavaScript:alert(1)" }])),
+            ("tabs.create", json!([{ "url": "java\nscript:1" }])),
+            ("windows.create", json!([{ "url": ["https://ok.test/", "javascript:1"] }])),
+        ];
+        for (m, a) in bad {
+            assert_eq!(screen_call(m, &a), Err(JAVASCRIPT_URL_ERROR.to_string()), "{m} {a}");
+        }
+        for (m, a) in [("tabs.update", json!([{ "url": "https://x.test/" }])), ("tabs.update", json!([{ "muted": true }])), ("tabs.query", json!([{ "url": "javascript:1" }])), ("tabs.create", json!([]))] {
+            assert!(screen_call(m, &a).is_ok(), "{m} {a}");
         }
     }
 

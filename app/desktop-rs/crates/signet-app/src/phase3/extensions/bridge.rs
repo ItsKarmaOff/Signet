@@ -22,8 +22,17 @@ pub struct Msg {
 
 pub fn parse_message(payload: &str) -> Option<Msg> {
     let v: Value = serde_json::from_str(payload).ok()?;
-    Some(Msg { id: v.get("id")?.as_str()?.to_string(), method: v.get("method")?.as_str()?.to_string(), args: v.get("args").cloned().unwrap_or_else(|| json!([])) })
+    let msg = Msg { id: v.get("id")?.as_str()?.to_string(), method: v.get("method")?.as_str()?.to_string(), args: v.get("args").cloned().unwrap_or_else(|| json!([])) };
+    // A call that would navigate a tab to a `javascript:` URL never reaches the host: it becomes a call the host cannot
+    // serve, so the extension gets an error back (the entry points should also use `isolation::screen_call` for Chrome's text).
+    if let Err(why) = signet_extensions::isolation::screen_call(&msg.method, &msg.args) {
+        return Some(Msg { id: msg.id, method: REFUSED_METHOD.into(), args: json!([why]) });
+    }
+    Some(msg)
 }
+
+/// What a refused call is turned into (see [`parse_message`]).
+pub const REFUSED_METHOD: &str = "runtime.__refused";
 
 /// What an isolated world's envelope says (see `signet_extensions::isolation::envelope`).
 pub struct Enveloped {
@@ -269,7 +278,15 @@ mod tests {
         let js = reply_js("c1", &CrxResult::ok(json!({ "a": "q\"uote" })));
         assert!(js.starts_with("try{window.__signetCrxDispatch(\"signet-crx-reply\","));
         assert!(js.contains("\\\"ok\\\":true"));
-        assert!(hub_js(ID, "runtime.onMessage", &[json!(1)]).contains("__signetCrxHub.emit"));
+        assert!(hub_js(ID, "runtime.onMessage", &[json!(1)]).contains("__signetCrxDispatch"));
+    }
+
+    #[test]
+    fn javascript_navigations_never_reach_the_host() {
+        let m = parse_message(r#"{"id":"c1","method":"tabs.update","args":[{"url":"javascript:alert(1)"}]}"#).unwrap();
+        assert_eq!((m.id.as_str(), m.method.as_str()), ("c1", REFUSED_METHOD));
+        assert_eq!(m.args, json!([signet_extensions::isolation::JAVASCRIPT_URL_ERROR]));
+        assert_eq!(parse_message(r#"{"id":"c2","method":"tabs.update","args":[{"url":"https://x.test/"}]}"#).unwrap().method, "tabs.update");
     }
 
     #[test]
