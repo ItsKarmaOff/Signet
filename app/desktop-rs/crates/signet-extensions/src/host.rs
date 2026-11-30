@@ -280,6 +280,7 @@ pub struct ExtensionHost {
     pub(crate) commands: ExtensionCommands,
     pub(crate) actions: ActionStates,
     pub(crate) action_model: ActionModel,
+    pub(crate) ui: crate::surfaces::Surfaces,
     pub(crate) notifications: ExtensionNotifications,
     /// idle, power, system.*, tts and fontSettings: the OS behind them is `set_os_backend`.
     pub(crate) os: crate::api::os::OsHub,
@@ -383,6 +384,7 @@ impl ExtensionHost {
             commands,
             actions: ActionStates::new(),
             action_model: ActionModel::new(),
+            ui: Default::default(),
             notifications,
             os: crate::api::os::OsHub::new(emitter.clone(), &data),
             navigation: NavigationExtras::new(emitter.clone()),
@@ -514,6 +516,7 @@ impl ExtensionHost {
         self.tabs_extras.forget_extension(id);
         self.actions.forget_extension(id);
         self.action_model.forget_extension(id);
+        self.ui_forget_extension(id);
         if let Some(page) = self.offscreen.close_for(id) {
             fx.push(Effect::OffscreenClose { page_id: page });
         }
@@ -775,8 +778,15 @@ impl ExtensionHost {
     }
 
     pub fn set_pinned(&mut self, id: &str, on: bool) -> Vec<Effect> {
+        let before = self.is_on_toolbar(id);
         self.pinned = crate::registry::set_pinned(&self.pinned, id, on);
-        vec![Effect::PinnedChanged(self.pinned.clone())]
+        // Only an extension that asked for the event hears about it (an install pins the button without waking anything).
+        if before != self.is_on_toolbar(id) && self.listeners.has_listener(id, "action.onUserSettingsChanged") {
+            self.out.emit(id, "action.onUserSettingsChanged", vec![json!({ "isOnToolbar": !before })], true, false);
+        }
+        let mut fx = vec![Effect::PinnedChanged(self.pinned.clone())];
+        self.pump(&mut fx);
+        fx
     }
 
     pub fn reorder(&mut self, id: &str, before: Option<&str>) -> Vec<Effect> {
@@ -809,7 +819,7 @@ impl ExtensionHost {
     pub fn action_clicked(&mut self, id: &str, tab: Option<Value>) -> Vec<Effect> {
         let mut fx = Vec::new();
         let args = tab.map(|t| vec![t]).unwrap_or_default();
-        for name in ["action.onClicked", "browserAction.onClicked"] {
+        for name in ["action.onClicked", "browserAction.onClicked", "pageAction.onClicked"] {
             self.out.emit(id, name, args.clone(), true, true);
         }
         self.pump(&mut fx);
@@ -966,6 +976,7 @@ impl ExtensionHost {
         self.tabs_extras.forget_tab(tab_id);
         self.actions.forget_tab(tab_id);
         self.action_model.forget_tab(tab_id);
+        self.ui_tab_gone(tab_id);
         self.dnr.tab_gone(tab_id);
         self.navigation.forget(tab_id);
         self.web_forget_tab(tab_id);
@@ -1465,6 +1476,9 @@ impl ExtensionHost {
         let popup = self.popup_url(ext, None).map(|u| u.split(['?', '#']).next().unwrap_or("").to_string());
         if popup.as_deref() == Some(ctx.url.split(['?', '#']).next().unwrap_or("")) {
             return Some(PageType::Popup);
+        }
+        if self.ui_is_side_panel_page(ext, &ctx.url) {
+            return Some(PageType::SidePanel);
         }
         Some(PageType::Tab)
     }

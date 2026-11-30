@@ -107,6 +107,10 @@ impl Core {
     }
 
     pub fn palette_query(&mut self, query: &str, mode: PaletteMode) -> Vec<PaletteResult> {
+        // An extension keyword (`chrome.omnibox`) takes over the bar.
+        if let Some(rows) = self.ext_omnibox_query(query) {
+            return rows;
+        }
         let q = query.trim();
         // The suggestions request leaves now, so that its answer is cached when the bar asks for them.
         self.prefetch_suggestions(q);
@@ -262,6 +266,9 @@ impl Core {
     }
 
     pub fn palette_suggest(&mut self, query: &str) -> Vec<PaletteResult> {
+        if let Some(rows) = self.ext_omnibox_suggest(query) {
+            return rows;
+        }
         let Some((_, url, text, engine)) = self.suggest_request(query) else { return Vec::new() };
         let list = match self.suggest.get(&url) {
             Some(list) => list,
@@ -283,6 +290,13 @@ impl Core {
     }
 
     pub fn palette_execute(&mut self, result: PaletteResult, mode: PaletteMode) {
+        if let PaletteResult::Action { action, .. } = &result
+            && let Some(content) = action.strip_prefix(signet_extensions::omnibox::ACTION_PREFIX)
+        {
+            self.ext_omnibox_enter(content, mode);
+            self.close_overlay(false);
+            return;
+        }
         self.close_overlay(false);
         match result {
             PaletteResult::Url { url, .. } => self.open_url(&url, mode, true),

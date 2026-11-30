@@ -43,11 +43,14 @@ mod management;
 mod menus;
 mod notifications;
 mod offscreen;
+mod omnibox;
+mod page_action;
 mod permissions;
 mod power;
 mod proxy_error;
 mod public_suffix;
 mod runtime;
+mod side_panel;
 mod scripting;
 mod settings;
 mod storage;
@@ -138,6 +141,9 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &public_suffix::PublicSuffix,
         &action::Action("action"),
         &action::Action("browserAction"),
+        &page_action::PageAction,
+        &side_panel::SidePanel,
+        &omnibox::Omnibox,
         &tabs::Tabs,
         &windows::Windows,
         &tab_groups::TabGroups,

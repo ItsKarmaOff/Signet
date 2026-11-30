@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "The button is on the toolbar only for tabs where show() was called, and is reset when the tab navigates.",
   "members": {}
 }

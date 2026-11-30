@@ -8,6 +8,7 @@ use signet_core::api::UiEvent;
 use signet_core::ids::now_ms;
 use signet_core::types::Rect;
 use signet_extensions::reload::RelayOutcome;
+use signet_extensions::surfaces::ButtonClick;
 use signet_web::{Bounds, ProfileKind, ViewOptions, WebView};
 
 use super::bridge::tab_number;
@@ -82,10 +83,14 @@ impl Core {
         }
         let active = self.active_tab_id();
         let tab = active.as_deref().map(tab_number);
-        let url = shared.host().popup_url(ext, tab);
-        match url {
-            Some(u) => self.ext_open_popup(ext, &u, anchor),
-            None => {
+        let mut fx = Vec::new();
+        let click = shared.host().button_click(ext, tab, &mut fx);
+        self.ext_apply(fx);
+        match click {
+            // The extension asked for its side panel (`setPanelBehavior`): the panel opened or closed.
+            ButtonClick::Panel => self.layout_update(),
+            ButtonClick::Popup(u) => self.ext_open_popup(ext, &u, anchor),
+            ButtonClick::Event => {
                 let snap = super::tabhost::snapshot(self, Default::default());
                 let tab_json = snap.active.and_then(|n| signet_extensions::tabs::TabHost::tab(&snap, n)).map(|t| t.to_chrome_tab(true));
                 let fx = shared.host().action_clicked(ext, tab_json);

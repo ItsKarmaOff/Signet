@@ -139,6 +139,10 @@ impl Core {
     }
 
     pub fn open_library_window(&mut self, section: Option<&str>) {
+        // An extension can replace the history page (`chrome_url_overrides.history`).
+        if section == Some("history") && self.ext_open_history_override() {
+            return;
+        }
         self.send(Cmd::OpenWin(Win::Library, section.map(str::to_string)));
     }
 

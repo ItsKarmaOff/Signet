@@ -120,6 +120,7 @@ impl Core {
         };
         let (w, h) = win.size;
         let card_r = signet_core::floating::web_card_radius(win.corner) as f32;
+        self.ext_side_panel_sync();
         let space = self.active_space().clone();
         let compact = self.state().settings.compact_mode;
         let side_w = self.live_sidebar_width.unwrap_or(self.state().sidebar_width);
@@ -136,6 +137,8 @@ impl Core {
         } else {
             Rect::new(x0, top, w - PAD - side, h - top - PAD)
         };
+        // An extension's side panel takes a strip on the right of the pages.
+        let area = self.ext_shrink_for_side_panel(area);
         self.content_area = area;
         let ids = displayed_tab_ids(self.state(), &space);
         let split = displayed_split(self.state(), &space);
@@ -188,6 +191,7 @@ impl Core {
         self.shown_tabs = ids.clone();
         self.devtools_after_layout(&ids, full_tab.is_some());
         self.place_peek();
+        self.ext_side_panel_place(area, card_r);
         // Focus: the active page gets the keyboard unless an overlay or the find bar wants it.
         if let Some(a) = &active
             && self.ov.payload.is_none()

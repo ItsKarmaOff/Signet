@@ -524,3 +524,29 @@ to that trait, so their behaviour is tested with a fake. Without a backend (`Nul
   asks the store (`throttled` within 5 minutes), `reload` works for store extensions too, `onInstalled` `chrome_update` and
   `onExtensionLoaded` `browser_update` when the engine version changed, `getContexts` knows `POPUP`, `TAB`, `SIDE_PANEL`,
   `BACKGROUND`, `OFFSCREEN_DOCUMENT`. `i18n.detectLanguage` uses `whatlang`, `getAcceptLanguages` the site languages setting.
+
+## 13. Browser UI surfaces (`surfaces`, `sidepanel`, `omnibox`, `manifest_ui`, `favicon`)
+
+What extensions show in the browser itself. State lives in `surfaces::Surfaces` (one per host, `host.ui`), the `chrome.*` entry
+points are `api/{action,page_action,side_panel,omnibox}.rs`, and the app reads and drives it through `ExtensionHost` methods.
+
+| Surface | Host side | App side (`signet-app/src/phase3/extensions`) |
+| --- | --- | --- |
+| Toolbar button | `button_visible(id, tab)` (a `page_action` is visible only after `pageAction.show`, reset when the main frame commits a navigation), `button_icon(id, tab, px)` (`setIcon` with `path` resolved inside the extension, or `imageData` as PNG; the smallest icon that is big enough), `button_click` (side panel, popup or `onClicked`) | `ui.rs` draws it, `popup.rs` opens the popup |
+| `action.openPopup`, `getUserSettings`, `onUserSettingsChanged` | `Effect::RunAction` for the active tab's popup; `isOnToolbar` is the pinned state; the event only goes to extensions that listen | `popup.rs` (`ext_run_action`) |
+| Side panel | `sidepanel::SidePanels` (options per tab and global, behavior, which panel is open); `side_panel_visible(tab)`; `side_panel_tick` raises `onOpened` / `onClosed` when what is visible changes | `sidepanel.rs`: a CEF view docked on the right, `layout_update` reserves its strip (360 px) and places it; the Extensions menu and a button's right-click menu toggle it |
+| Omnibox | `omnibox::Omnibox` (keyword session, default suggestion, rows, stale answers dropped), `omnibox_keywords`, `omnibox_input_started/changed/entered/cancelled`, `omnibox_view` | `omnibox.rs`: typing `<keyword> ` in the command bar starts the session; the default row comes from `palette_query`, the extension's rows from the suggestion channel |
+| Manifest keys | `manifest_ui::UiManifest::parse` reads `omnibox`, `side_panel`, `chrome_url_overrides`, `chrome_settings_overrides`, `homepage_url`, `protocol_handlers` | `overrides.rs`, see below |
+| `_favicon` endpoint | `favicon::parse_request`, `permitted`, `fallback_icon_url` | not wired (see below) |
+
+Panels and popups are told apart by URL: `page_type_of` reports `PageType::SidePanel` for the open panel's page.
+
+Keys: `chrome_url_overrides.history` opens the extension page when the user opens the history section of the Library; `newtab`
+and `bookmarks` are parsed but not applied (Signet's new tab is the command bar and it has no bookmarks page).
+`chrome_settings_overrides.search_provider` becomes a keyword search engine of the command bar (never the default engine: Signet
+does not change the user's default silently); `homepage` and `startup_pages` are parsed and ignored (Signet restores spaces).
+`homepage_url` is a link in the extension's Settings row. `protocol_handlers` rewrite a typed address whose scheme matches.
+
+Known gaps: omnibox rows are plain text (the `<match>`, `<dim>`, `<url>` styles are parsed but not drawn), `Shift+Delete` does not
+raise `onDeleteSuggestion` yet, `sidePanel.open` does not require a user gesture, the side panel has no resize handle, and the
+`_favicon` endpoint is parsed and validated here but `signet-app/.../files.rs` does not serve it yet.
