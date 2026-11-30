@@ -939,8 +939,8 @@ def lint_status(doc):
             print('%s: namespace is not in the schema (absent on desktop Chrome)' % fname)
             bad += 1
             continue
-        if body.get('status') not in ('implemented', 'partial', 'stub'):
-            print('%s: status must be implemented, partial or stub' % fname)
+        if body.get('status') not in ('implemented', 'partial', 'stub', 'absent'):
+            print('%s: status must be implemented, partial, stub or absent' % fname)
             bad += 1
         spec = doc['namespaces'][ns]
         for m, v in (body.get('members') or {}).items():

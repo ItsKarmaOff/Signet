@@ -301,6 +301,9 @@ pub enum WebEvent {
     /// Result of an asynchronous CDP call is delivered to its closure; this is a subscribed CDP event
     /// (see `WebView::devtools_subscribe`). `params` is JSON.
     DevToolsEvent { view: ViewId, method: String, params: String },
+    /// Any protocol event of a view while `WebView::devtools_tap` is on. `session` is the flat session of a child target
+    /// (`None`: the page itself); `params` is JSON.
+    DebuggerEvent { view: ViewId, session: Option<String>, method: String, params: String },
     /// Media session of a page (title, artist, artwork, state). `json` is the object described in the README.
     MediaSession { view: ViewId, info: MediaSessionInfo },
     /// A page script asked for a JS dialog and `set_js_dialog_mode(JsDialogMode::Events)` is on.
@@ -327,7 +330,7 @@ impl WebEvent {
             | StatusText { view, .. } | FindResult { view, .. } | CursorChanged { view, .. }
             | Permission { view, .. } | DownloadStarting { view, .. } | DownloadProgress { view, .. }
             | JsDialog { view, .. } | CertificateError { view, .. } | PageMessage { view, .. }
-            | RequestBlocked { view, .. } | MainFrameResponse { view, .. } | DevToolsEvent { view, .. }
+            | RequestBlocked { view, .. } | MainFrameResponse { view, .. } | DevToolsEvent { view, .. } | DebuggerEvent { view, .. }
             | MediaSession { view, .. } | JsDialogRequest { view, .. } | AuthRequest { view, .. }
             | CertificateErrorPrompt { view, .. } => *view,
             Wake { .. } => ViewId(0),

@@ -15,6 +15,8 @@ pub const API_BINDER_JS: &str = include_str!("../assets/api-binder.js");
 pub const API_CUSTOM_BINDINGS_JS: &str = include_str!("../assets/api-custom-bindings.js");
 /// Page side of tts and publicSuffix, and the Public Suffix List it reads (only sent to extensions with that permission).
 pub const API_OS_BINDINGS_JS: &str = include_str!("../assets/api-os-bindings.js");
+/// Page side of pageCapture: wraps the MHTML text the host returns in a Blob.
+pub const API_CDP_BINDINGS_JS: &str = include_str!("../assets/api-cdp-bindings.js");
 pub const PUBLIC_SUFFIX_JS: &str = include_str!("../assets/public-suffix.js");
 pub const API_SCHEMA_JSON: &str = include_str!("../assets/api-schema.json");
 pub const API_STATUS_JSON: &str = include_str!("../assets/api-status.json");
@@ -53,7 +55,7 @@ pub fn binder_context_script(config: &serde_json::Value) -> String {
     let wants_suffixes = cfg.pointer("/permissions/permissions").and_then(|p| p.as_array()).is_some_and(|p| p.iter().any(|s| s == "publicSuffix"));
     let suffixes = if wants_suffixes { PUBLIC_SUFFIX_JS } else { "" };
     format!(
-        "globalThis.__signetExtensionConfig = {cfg};\nglobalThis.__signetApiSchema = {API_SCHEMA_JSON};\n{BRIDGE_JS}\n;\n{INSTALL_JS}\n;\n{API_BINDER_JS}\n;\n{API_CUSTOM_BINDINGS_JS}\n;\n{suffixes}\n;\n{API_OS_BINDINGS_JS}\n;\n{NET_JS}\n;\n{EXTENSION_APIS_JS}\n"
+        "globalThis.__signetExtensionConfig = {cfg};\nglobalThis.__signetApiSchema = {API_SCHEMA_JSON};\n{BRIDGE_JS}\n;\n{INSTALL_JS}\n;\n{API_BINDER_JS}\n;\n{API_CUSTOM_BINDINGS_JS}\n;\n{suffixes}\n;\n{API_OS_BINDINGS_JS}\n;\n{API_CDP_BINDINGS_JS}\n;\n{NET_JS}\n;\n{EXTENSION_APIS_JS}\n"
     )
 }
 
@@ -73,6 +75,7 @@ mod tests {
             ("binder", API_BINDER_JS),
             ("custom bindings", API_CUSTOM_BINDINGS_JS),
             ("os bindings", API_OS_BINDINGS_JS),
+            ("cdp bindings", API_CDP_BINDINGS_JS),
             ("public suffix list", PUBLIC_SUFFIX_JS),
             ("schema", API_SCHEMA_JSON),
             ("status", API_STATUS_JSON),

@@ -184,6 +184,8 @@ if they go through the network stack; filter on `url`). Request body modificatio
 ```rust
 view.execute_devtools_method("Page.captureScreenshot", r#"{"format":"png"}"#, |r: Result<String /*result JSON*/, String>| ..);
 view.devtools_subscribe(&["Media.playerPropertiesChanged"]); // then WebEvent::DevToolsEvent { method, params }
+view.devtools_tap(true); // every CDP event of the view as WebEvent::DebuggerEvent { session, method, params } (chrome.debugger)
+view.execute_devtools_session(Some("SESSION"), "DOM.enable", "{}", |r| ..); // a flat child session (None: the page)
 view.capture_screenshot(&ScreenshotOptions { clip: Some(Bounds), format: ImageFormat::Png, scale, capture_beyond_viewport }, |r: Result<Vec<u8>, String>| ..);
 view.set_device_emulation(Some(&DeviceEmulation { width, height, device_scale_factor, mobile, user_agent, touch })); // None clears
 view.set_user_agent_override(Some("..")); // None resets

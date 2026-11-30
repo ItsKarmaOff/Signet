@@ -196,6 +196,8 @@ pub enum Effect {
     Web(WebEffect),
     /// Work of the runtime, native messaging and identity APIs that only the app can do (see [`RtOp`]).
     Rt(RtOp),
+    /// `chrome.debugger`: release a tapped target, show or hide the "is debugging this browser" warning.
+    Debugger(crate::api::debugger::DebuggerEffect),
     /// Development log line.
     Log(String),
 }
@@ -313,6 +315,7 @@ pub struct ExtensionHost {
     /// Where native messaging host manifests are looked for.
     pub(crate) native_locations: crate::native_messaging::manifest::Locations,
     pub(crate) rt: RtState,
+    pub(crate) debugger: crate::api::debugger::State,
 }
 
 impl ExtensionHost {
@@ -410,6 +413,7 @@ impl ExtensionHost {
             data: data_calls::DataApis::new(&data),
             native_locations: crate::native_messaging::manifest::locations(cfg.platform, home_dir().as_deref(), &data),
             rt: RtState::new(&data),
+            debugger: Default::default(),
             out,
             shared,
             cfg,
@@ -525,6 +529,7 @@ impl ExtensionHost {
         self.alarms.scheduler.suspend(id);
         self.storage.clear_session(id);
         self.scripts.unload(id);
+        self.debugger_extension_gone(id);
         self.events.forget(id);
         self.listeners.unloaded(id);
         self.web_extension_gone(id);
@@ -980,6 +985,7 @@ impl ExtensionHost {
         self.dnr.tab_gone(tab_id);
         self.navigation.forget(tab_id);
         self.web_forget_tab(tab_id);
+        self.debugger_tab_gone(tab_id);
     }
 
     /// A tab is tracked for `webNavigation`.
@@ -1090,6 +1096,7 @@ impl ExtensionHost {
         let result = match (pending, result) {
             // Chrome answers `und` when it cannot tell the page's language.
             (Pending::Language, Err(_)) => CrxResult::ok(json!("und")),
+            (Pending::Debugger(d), r) => self.debugger_done(d, r),
             (_, Err(e)) => CrxResult::err(e),
             (Pending::Language, Ok(raw)) => CrxResult::ok(json!(crate::tabs::primary_language(raw.as_str().unwrap_or("")))),
             (Pending::Plain, Ok(Value::Null)) => CrxResult::Ok(None),
@@ -1103,7 +1110,9 @@ impl ExtensionHost {
                 CrxResult::ok(v)
             }
         };
-        vec![reply(call_id, result)]
+        let mut fx = vec![reply(call_id, result)];
+        self.pump(&mut fx);
+        fx
     }
 
     /// The platform layer for idle, power, system.*, tts and fontSettings (the host starts with none).
@@ -1223,6 +1232,7 @@ impl ExtensionHost {
                 }
                 fx.extend(self.events.emit(e).into_iter().map(Effect::Router));
             }
+            fx.extend(self.debugger.take_fx());
             for a in self.settings.take_applies() {
                 fx.push(Effect::ApplySetting(a));
             }

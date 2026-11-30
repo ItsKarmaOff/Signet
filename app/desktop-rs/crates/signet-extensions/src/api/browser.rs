@@ -21,6 +21,8 @@ pub enum BrowserOp {
     /// A call of a data namespace (cookies, history, bookmarks, sessions, search, topSites, browsingData). `args` are the
     /// arguments `data_exec` and the cookie helpers read; the method names are the ones of `data_exec`.
     Data { method: String, args: Vec<Value> },
+    /// DevTools protocol work: `chrome.debugger` and `pageCapture`. See `api::debugger`.
+    Cdp(super::debugger::CdpOp),
 }
 
 /// How the host turns the app's answer into the call's reply.
@@ -32,4 +34,6 @@ pub enum Pending {
     Language,
     /// The value holds Chrome tab objects (one, a list, or a window with `tabs`): the reply hides what extension `.0` may not see.
     Scrub(String),
+    /// A `chrome.debugger` call: the answer is turned into the reply by `api::debugger`.
+    Debugger(super::debugger::DebugPending),
 }

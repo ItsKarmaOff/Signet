@@ -71,6 +71,7 @@
   }
   function clone(v) {
     if (v === null || typeof v !== 'object') return v
+    if (typeof Blob !== 'undefined' && v instanceof Blob) return v
     // The window of the page itself (extension.getViews, getBackgroundPage) is a live object, not data.
     if (v === globalThis) return v
     if (Array.isArray(v) && v.indexOf(globalThis) >= 0) return v.map(clone)
@@ -358,7 +359,8 @@
       nsAvail[name] = false // cycle guard
       var spec = schema.namespaces[name]
       var ok = false
-      if (spec && !spec.internal) {
+      // An 'absent' namespace is not defined at all (chrome.devtools: Signet has no DevTools UI to host it).
+      if (spec && !spec.internal && !(status[name] && status[name].status === 'absent')) {
         ok = anyAlt(spec.availability, undefined, name)
         if (!ok) {
           ok = memberTables(spec).some(function (table) {

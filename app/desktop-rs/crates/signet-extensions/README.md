@@ -78,7 +78,7 @@ Known limitations of this strategy (Electron had them partly, others are new):
   `world: "MAIN"` runs in the page without `chrome`.
 - Strict page CSP does not block injection (the browser process executes the script), but extensions that inject `<script>`
   elements see the CSP.
-- Not provided (placeholders that report "not supported in Signet", from `assets/api-catalog.json`): `sidePanel`, `debugger`,
+- Not provided (placeholders that report "not supported in Signet", from `assets/api-catalog.json`): `sidePanel`,
   `tabCapture`, `identity` flows, `nativeMessaging`, `declarativeContent`. `tabs` and `windows` cover query/get and delegate
   `create/update/remove/reload` to the browser (`Effect::Browser`, section 9).
   The next batches in order of value: `nativeMessaging`, `declarativeContent`, `sidePanel`, `identity`, `tabCapture`
@@ -573,3 +573,26 @@ does not change the user's default silently); `homepage` and `startup_pages` are
 Known gaps: omnibox rows are plain text (the `<match>`, `<dim>`, `<url>` styles are parsed but not drawn), `Shift+Delete` does not
 raise `onDeleteSuggestion` yet, `sidePanel.open` does not require a user gesture, the side panel has no resize handle, and the
 `_favicon` endpoint is parsed and validated here but `signet-app/.../files.rs` does not serve it yet.
+
+## 14. DevTools protocol APIs (`debugger`, `pageCapture`, absent `devtools`)
+
+- `api/debugger.rs` keeps the bookkeeping (who debugs which tab, the domains and child sessions each extension enabled);
+  the engine side is `BrowserOp::Cdp(CdpOp)` (attach, send, target ids, MHTML), carried out by the app in
+  `signet-app/.../ops_cdp.rs` over `WebView::execute_devtools_session`. The extension is a separate client of the same
+  tab as Signet's isolated worlds (section 10), but the engine connection is shared, so:
+  - only events of domains the extension enabled itself are forwarded (`WebView::devtools_tap` sends every event of an attached
+    view as `WebEvent::DebuggerEvent`, the host filters);
+  - `Page.disable`, `Runtime.disable` and `Target.setAutoAttach {autoAttach:false}` on the page session are answered
+    without being sent, and `Target.setAutoAttach` on the page session is forced to `flatten: true,
+    waitForDebuggerOnStart: false`;
+  - a child session is usable only after the extension's own auto-attach announced it.
+- Refused with Chrome's text: other extensions' pages, `chrome://`, `devtools://` and Signet pages, the Web Store, other
+  extensions' background pages. `attach` by `targetId` works with ids from the last `getTargets`.
+- While an extension debugs, the app shows a native notification "<name> started debugging this browser" with a Cancel button
+  (`Effect::Debugger(Banner)`); Cancel calls `debugger_cancel` (`onDetach` with `canceled_by_user`). A closed tab detaches with
+  `target_closed`; an unload drops the attachments silently. `DetachReason::ReplacedWithDevtools` is for the app to use
+  (`debugger_detach_target`) if it ever opens the DevTools frontend on a debugged tab.
+- `pageCapture.saveAsMHTML` is `Page.captureSnapshot`; the host returns the text and `assets/api-cdp-bindings.js` builds the Blob.
+- `chrome.devtools.*` needs the DevTools UI that hosts extension panels, which Signet does not embed. Its three status files
+  say `absent`: the binder does not define `chrome.devtools` at all, and an extension that declares `devtools_page` gets a
+  warning in the load log (`manifest.rs`).

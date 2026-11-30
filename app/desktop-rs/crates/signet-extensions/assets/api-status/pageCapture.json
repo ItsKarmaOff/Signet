@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "saveAsMHTML through Page.captureSnapshot; the page binder wraps the text in a Blob.",
   "members": {}
 }

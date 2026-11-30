@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "implemented",
+  "notes": "attach, detach, sendCommand, getTargets, onEvent and onDetach over the engine's DevTools channel. Tabs and the extension's own background page; other extensions' pages, chrome:// pages and the Web Store are refused. Signet shows a warning with a Cancel button while an extension debugs. Page.disable, Runtime.disable and Target.setAutoAttach(false) on the page session are answered without being sent, because Signet's own content script worlds share the connection. Events of a child session are forwarded only when the extension asked for the auto-attach.",
   "members": {}
 }

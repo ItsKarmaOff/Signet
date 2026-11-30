@@ -15,6 +15,8 @@ pub(crate) struct CdpView {
     next_id: i32,
     pending: HashMap<i32, Done>,
     subscribed: HashSet<String>,
+    /// Every event goes out as `WebEvent::DebuggerEvent` (an extension debugs this view).
+    tap: bool,
     registration: Option<Registration>,
 }
 
@@ -41,6 +43,12 @@ wrap_dev_tools_message_observer! {
                 // Isolated worlds: frames, contexts, bindings and attached targets (queued, see `run_ready`).
                 if crate::isolated::wants(&method) {
                     crate::isolated::on_raw_event(self.view, &method, bytes);
+                }
+                if with_state(|st| st.cdp.get(&self.view).is_some_and(|c| c.tap)).unwrap_or(false) {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
+                        let session = v["sessionId"].as_str().map(String::from);
+                        push_event(WebEvent::DebuggerEvent { view: self.view, session, method: method.clone(), params: v["params"].to_string() });
+                    }
                 }
                 let wanted = with_state(|st| st.cdp.get(&self.view).map(|c| c.subscribed.contains(&method))).flatten().unwrap_or(false);
                 if wanted {
@@ -110,6 +118,14 @@ pub(crate) fn subscribe(view: ViewId, methods: &[&str], on: bool) {
             if on { c.subscribed.insert((*m).to_string()); } else { c.subscribed.remove(*m); }
         }
     });
+}
+
+/// Forward every protocol event of the view as `WebEvent::DebuggerEvent` (for `chrome.debugger`), or stop doing so.
+pub(crate) fn set_tap(view: ViewId, on: bool) {
+    if on && let Some(h) = crate::view::host_of(view) {
+        ensure_attached(view, &h);
+    }
+    with_state(|st| st.cdp.entry(view).or_default().tap = on);
 }
 
 /// Send a CDP command. `done` runs on the main thread when the result (JSON of `result`) or error arrives.

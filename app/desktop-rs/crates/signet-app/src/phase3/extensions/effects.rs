@@ -206,6 +206,7 @@ impl Core {
                     BrowserOp::Data { method, args } => self.ext_data_action(&shared, call_id, &method, args),
                     BrowserOp::CaptureVisibleTab { tab_id, format, quality } => self.ext_capture(&shared, call_id, tab_id, &format, quality),
                     BrowserOp::DetectLanguage { tab_id } => self.ext_detect_language(&shared, call_id, tab_id),
+                    BrowserOp::Cdp(op) => self.ext_cdp_op(&shared, call_id, op),
                     op => {
                         let result = self.ext_browser_op(&shared, &extension_id, op);
                         shared.host().browser_done(call_id, result)
@@ -248,6 +249,7 @@ impl Core {
             }
             Effect::Web(w) => return self.ext_web_effect(&shared, w),
             Effect::Rt(op) => return self.ext_rt_op(&shared, op),
+            Effect::Debugger(d) => self.ext_debugger_effect(&shared, d),
             Effect::Log(s) => self.log(s),
         }
         vec![]
