@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub mod browser;
+pub mod debugger;
 pub mod errors;
 pub mod listeners;
 pub mod os;
@@ -40,6 +41,7 @@ mod management;
 mod menus;
 mod notifications;
 mod offscreen;
+mod page_capture;
 mod permissions;
 mod power;
 mod proxy_error;
@@ -139,6 +141,8 @@ pub fn all() -> Vec<&'static dyn ApiNamespace> {
         &windows::Windows,
         &tab_groups::TabGroups,
         &offscreen::Offscreen,
+        &debugger::Debugger,
+        &page_capture::PageCapture,
         &storage::Storage,
         &runtime::Runtime,
         &management::I18n,
@@ -322,7 +326,7 @@ mod tests {
     /// What the page binder answers on its own (custom bindings, `fns['ns.member']`), without asking the host.
     fn client_side() -> HashSet<String> {
         let re = regex::Regex::new(r"fns\['([A-Za-z.]+)'\]").expect("regex");
-        ["assets/api-custom-bindings.js", "assets/api-os-bindings.js"]
+        ["assets/api-custom-bindings.js", "assets/api-os-bindings.js", "assets/api-cdp-bindings.js"]
             .iter()
             .flat_map(|f| {
                 let js = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).expect("custom bindings");
@@ -342,7 +346,7 @@ mod tests {
         for (ns, _) in schema::namespaces() {
             let status: Value = std::fs::read_to_string(dir.join(format!("{ns}.json"))).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
             assert!(!status.is_null(), "assets/api-status/{ns}.json is missing");
-            let ns_ok = status["status"].as_str() != Some("stub");
+            let ns_ok = !matches!(status["status"].as_str(), Some("stub" | "absent"));
             for path in schema::function_paths(ns) {
                 let member = path.strip_prefix(&format!("{ns}.")).unwrap_or("");
                 let says = status["members"].get(member).and_then(|m| m["status"].as_str()).map(|s| s != "stub").unwrap_or(ns_ok);

@@ -127,6 +127,19 @@ impl WebView {
         }
     }
 
+    /// Like [`execute_devtools_method`](Self::execute_devtools_method) for a flat session of a child target (`None`: the page).
+    pub fn execute_devtools_session(&self, session: Option<&str>, method: &str, params_json: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        match host_of(self.id()) {
+            Some(h) => crate::cdp::send_session(&h, self.id(), session, method, params_json, Box::new(done)),
+            None => done(Err("view not ready".into())),
+        }
+    }
+
+    /// Receive every CDP event of this view as [`WebEvent::DebuggerEvent`] (on), or stop (off). Used by `chrome.debugger`.
+    pub fn devtools_tap(&self, on: bool) {
+        crate::cdp::set_tap(self.id(), on);
+    }
+
     /// Receive these CDP events as [`WebEvent::DevToolsEvent`] (the domain must be enabled first,
     /// e.g. `Media.enable`).
     pub fn devtools_subscribe(&self, methods: &[&str]) {

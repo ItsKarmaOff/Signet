@@ -70,6 +70,7 @@
     return typeof ArrayBuffer !== 'undefined' && (v instanceof ArrayBuffer || (ArrayBuffer.isView && ArrayBuffer.isView(v)))
   }
   function clone(v) {
+    if (typeof Blob !== 'undefined' && v instanceof Blob) return v
     return v !== null && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v
   }
   function define(obj, key, value, enumerable) {
@@ -350,7 +351,8 @@
       nsAvail[name] = false // cycle guard
       var spec = schema.namespaces[name]
       var ok = false
-      if (spec && !spec.internal) {
+      // An 'absent' namespace is not defined at all (chrome.devtools: Signet has no DevTools UI to host it).
+      if (spec && !spec.internal && !(status[name] && status[name].status === 'absent')) {
         ok = anyAlt(spec.availability, undefined, name)
         if (!ok) {
           ok = memberTables(spec).some(function (table) {

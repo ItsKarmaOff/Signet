@@ -9,9 +9,10 @@ const SCHEMA = JSON.parse(fs.readFileSync(path.join(ASSETS, 'api-schema.json'), 
 function load() {
   delete globalThis.__signetApiBinder
   delete globalThis.__signetBindApis
-  for (const f of ['api-binder.js', 'api-custom-bindings.js']) delete require.cache[require.resolve(path.join(ASSETS, f))]
+  for (const f of ['api-binder.js', 'api-custom-bindings.js', 'api-cdp-bindings.js']) delete require.cache[require.resolve(path.join(ASSETS, f))]
   require(path.join(ASSETS, 'api-binder.js'))
   require(path.join(ASSETS, 'api-custom-bindings.js'))
+  require(path.join(ASSETS, 'api-cdp-bindings.js'))
   return globalThis.__signetApiBinder
 }
 

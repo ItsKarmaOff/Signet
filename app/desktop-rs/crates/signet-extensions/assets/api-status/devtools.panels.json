@@ -1,5 +1,5 @@
 {
-  "status": "stub",
-  "notes": "",
+  "status": "absent",
+  "notes": "Signet does not embed the Chrome DevTools UI that hosts extension panels: chrome.devtools is not defined, and an extension that declares devtools_page gets a warning at load.",
   "members": {}
 }

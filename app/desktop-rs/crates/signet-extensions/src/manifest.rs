@@ -282,6 +282,10 @@ impl Manifest {
             }
         }
 
+        if obj.contains_key("devtools_page") {
+            warnings.push("'devtools_page' is not supported: Signet has no DevTools panels for extensions, chrome.devtools is not defined.".into());
+        }
+
         let action_key = if manifest_version == 3 { "action" } else { "browser_action" };
         let action = obj.get(action_key).or_else(|| if manifest_version == 2 { obj.get("page_action") } else { None }).filter(|a| a.is_object()).map(parse_action);
         let options_page = obj
@@ -481,6 +485,14 @@ mod tests {
         assert!(m.warnings.iter().any(|w| w.contains("host_permissions")));
         assert!(m.warnings.iter().any(|w| w.contains("not a valid match pattern")));
         assert!(m.warnings.iter().any(|w| w.contains("ignored")));
+    }
+
+    #[test]
+    fn a_devtools_page_is_warned_about() {
+        let mut v = mv3();
+        v["devtools_page"] = json!("devtools.html");
+        let m = Manifest::from_value(v).unwrap();
+        assert!(m.warnings.iter().any(|w| w.contains("devtools_page") && w.contains("not supported")));
     }
 
     #[test]
