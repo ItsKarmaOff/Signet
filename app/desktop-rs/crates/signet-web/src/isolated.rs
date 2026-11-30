@@ -24,7 +24,7 @@ use cef::*;
 use crate::isolated_core::{Act, Driver, PlanFrame, Tag};
 use crate::runtime::{push_event, with_state};
 use crate::types::*;
-use crate::view::host_of;
+use crate::view::{host_of, WebView};
 use crate::view_ext::FrameDescription;
 
 /// A frame a hook is asked about.

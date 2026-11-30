@@ -260,6 +260,7 @@ impl Driver {
         }
     }
 
+    #[allow(dead_code)]
     pub fn has_frame(&self, id: &str) -> bool {
         self.frames.contains_key(id)
     }

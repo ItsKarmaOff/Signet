@@ -35,6 +35,7 @@ pub fn parse_message(payload: &str) -> Option<Msg> {
 pub const REFUSED_METHOD: &str = "runtime.__refused";
 
 /// What an isolated world's envelope says (see `signet_extensions::isolation::envelope`).
+#[allow(dead_code)]
 pub struct Enveloped {
     pub ext: String,
     pub ctx_id: String,
