@@ -1,5 +1,18 @@
 {
   "status": "partial",
   "notes": "",
-  "members": {}
+  "members": {
+    "getExtensionTabs": {
+      "status": "stub",
+      "notes": ""
+    },
+    "sendRequest": {
+      "status": "stub",
+      "notes": ""
+    },
+    "setUpdateUrlData": {
+      "status": "stub",
+      "notes": ""
+    }
+  }
 }

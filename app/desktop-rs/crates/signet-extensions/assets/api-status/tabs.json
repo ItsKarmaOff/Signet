@@ -2,50 +2,6 @@
   "status": "partial",
   "notes": "Many members are registered but fail in the app; see the audit.",
   "members": {
-    "captureVisibleTab": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "detectLanguage": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "move": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "discard": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "group": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "ungroup": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "connect": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "setZoom": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "getZoom": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "setZoomSettings": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
-    "getZoomSettings": {
-      "status": "stub",
-      "notes": "Registered or absent in the host; see the audit."
-    },
     "onMoved": {
       "status": "stub",
       "notes": "Registered or absent in the host; see the audit."
@@ -67,6 +23,58 @@
       "notes": "Registered or absent in the host; see the audit."
     },
     "onZoomChange": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "connect": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "discard": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "executeScript": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getAllInWindow": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getSelected": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getZoom": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "getZoomSettings": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "group": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "move": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "sendRequest": {
+      "status": "stub",
+      "notes": ""
+    },
+    "setZoom": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "setZoomSettings": {
+      "status": "stub",
+      "notes": "Registered or absent in the host; see the audit."
+    },
+    "ungroup": {
       "status": "stub",
       "notes": "Registered or absent in the host; see the audit."
     }

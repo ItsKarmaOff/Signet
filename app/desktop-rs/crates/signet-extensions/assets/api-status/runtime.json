@@ -2,21 +2,6 @@
   "status": "partial",
   "notes": "Messaging to other extensions, native messaging, getBackgroundPage and most lifecycle events are missing.",
   "members": {
-    "setUninstallURL": {
-      "status": "stub"
-    },
-    "requestUpdateCheck": {
-      "status": "stub"
-    },
-    "connectNative": {
-      "status": "stub"
-    },
-    "sendNativeMessage": {
-      "status": "stub"
-    },
-    "getBackgroundPage": {
-      "status": "stub"
-    },
     "onMessageExternal": {
       "status": "stub"
     },
@@ -28,6 +13,22 @@
     },
     "onUserScriptConnect": {
       "status": "stub"
+    },
+    "connectNative": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getPackageDirectoryEntry": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getVersion": {
+      "status": "stub",
+      "notes": ""
+    },
+    "sendNativeMessage": {
+      "status": "stub",
+      "notes": ""
     }
   }
 }

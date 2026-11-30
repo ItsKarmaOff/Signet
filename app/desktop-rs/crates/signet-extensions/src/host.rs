@@ -1181,15 +1181,28 @@ impl ExtensionHost {
         if messages.is_null() {
             messages = json!({});
         }
-        let config = json!({
+        let mut config = json!({
             "id": extension_id,
             "manifest": item.manifest.raw,
             "messages": messages,
             "implemented": self.implemented_methods(),
-            "catalog": crate::catalog::catalog().iter().map(|(k, v)| (k.clone(), catalog_json(v))).collect::<serde_json::Map<_, _>>(),
             "plan": crate::shared::install_plan(),
             "context": { "kind": kind, "id": context_id, "tabId": tab_id, "frameId": frame_id },
         });
+        if self.cfg.api_binder {
+            // The binder reads the schema; these tell it what the dispatcher's gate will decide, so both agree.
+            let eff = self.access_of(extension_id, &item.manifest.raw);
+            config["apiBinder"] = json!(true);
+            config["argStyle"] = json!("full");
+            config["permissions"] = json!({ "permissions": eff.permissions, "origins": eff.origins });
+            config["platform"] = json!(self.platform_name());
+            config["delegated"] = json!({ "userScripts": true, "management": false });
+            config["unpacked"] = json!(item.source == Source::Unpacked);
+            config["developerMode"] = json!(true);
+        } else {
+            config["apiBinder"] = json!(false);
+            config["catalog"] = json!(crate::catalog::catalog().iter().map(|(k, v)| (k.clone(), catalog_json(v))).collect::<serde_json::Map<_, _>>());
+        }
         Some(crate::assets::context_script(&config))
     }
 

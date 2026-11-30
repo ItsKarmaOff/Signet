@@ -131,14 +131,13 @@
   }
 
   registry.initHooks.push(function (cx) {
-    var onMessage = cx.ensureEvent('runtime.onMessage')
-    var onConnect = cx.ensureEvent('runtime.onConnect')
     function reply(token, handled, hasListener, response) {
       cx.bridge.call('runtime.__reply', [token, { handled: handled, hasListener: hasListener, response: response }])
     }
     // The host delivers runtime.onMessage with [message, sender, token]; a listener answers through sendResponse, by
     // returning true (answer later) or by returning a promise.
-    registry.hostEvents['runtime.onMessage'] = function (args, event) {
+    function messageHandler(eventName) { return function (args, event) {
+      var onMessage = cx.ensureEvent(eventName)
       var message = args[0]
       var sender = args[1]
       var token = args[2]
@@ -165,8 +164,12 @@
       })
       if (!async && !answered) reply(token, false, true, null)
       return true
-    }
-    registry.hostEvents['runtime.onConnect'] = function (args) {
+    } }
+    registry.hostEvents['runtime.onMessage'] = messageHandler('runtime.onMessage')
+    registry.hostEvents['runtime.onMessageExternal'] = messageHandler('runtime.onMessageExternal')
+    // runtime.onConnect and onConnectExternal: the port is accepted by the first context that has a listener.
+    function connectHandler(eventName) { return function (args) {
+      var onConnect = cx.ensureEvent(eventName)
       var info = args[0]
       if (!onConnect.hasListeners()) {
         cx.bridge.call('runtime.__decline', [info.portId])
@@ -176,7 +179,9 @@
       cx.bridge.call('runtime.__accept', [info.portId])
       cx.dispatch(onConnect, [entry.port])
       return true
-    }
+    } }
+    registry.hostEvents['runtime.onConnect'] = connectHandler('runtime.onConnect')
+    registry.hostEvents['runtime.onConnectExternal'] = connectHandler('runtime.onConnectExternal')
     registry.hostEventMatchers.push({
       re: /^port\.(onMessage|onDisconnect|accepted):(\d+)$/,
       fn: function (m, args, cxx) {
@@ -186,11 +191,35 @@
         else if (m[1] === 'onDisconnect') {
           delete ports[Number(m[2])]
           entry.state.closed = true
-          cxx.dispatch(entry.onDisconnect, [entry.port])
+          // The host says why when nobody took the port ("Could not establish connection. Receiving end does not exist.").
+          var why = args[0] && args[0].message
+          if (why) cxx.withLastError(why, function () { cxx.dispatch(entry.onDisconnect, [entry.port]) }, 'runtime.connect')
+          else cxx.dispatch(entry.onDisconnect, [entry.port])
         }
         return true
       }
     })
+  })
+
+  // ---- webRequest, webNavigation, downloads: events with filters, blocking answers and filename suggestions ----
+  // extension-apis-net.js owns the host protocol of these three (`<ns>.__addListener`, blocking keys, `__suggest`); the binder
+  // only hands it the namespace being built and the permissions it needs.
+  var NET_PERMISSIONS = { webRequest: ['webRequest', 'webRequestBlocking'], webNavigation: ['webNavigation'], downloads: ['downloads'] }
+  Object.keys(NET_PERMISSIONS).forEach(function (name) {
+    registry.namespaces[name] = {
+      install: function (ns, cx) {
+        if (!root.__signetInstallNetApis || cx.kind === 'content') return
+        root.__signetInstallNetApis({
+          bridge: cx.bridge,
+          plan: cx.config.plan,
+          granted: NET_PERMISSIONS[name].filter(function (p) { return cx.granted(p) }),
+          contentScript: false,
+          installed: [],
+          ns: function (n) { return n === name ? ns : {} },
+          event: function (path) { return cx.ensureEvent(path) || cx.newEvent(path) }
+        })
+      }
+    }
   })
 
   // ---- extension (extension_custom_bindings.js, MV2) ----

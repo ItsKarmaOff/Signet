@@ -1,5 +1,54 @@
 {
   "status": "partial",
   "notes": "",
-  "members": {}
+  "members": {
+    "createAppShortcut": {
+      "status": "stub",
+      "notes": ""
+    },
+    "generateAppForLink": {
+      "status": "stub",
+      "notes": ""
+    },
+    "get": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getAll": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getPermissionWarningsById": {
+      "status": "stub",
+      "notes": ""
+    },
+    "getPermissionWarningsByManifest": {
+      "status": "stub",
+      "notes": ""
+    },
+    "installReplacementWebApp": {
+      "status": "stub",
+      "notes": ""
+    },
+    "launchApp": {
+      "status": "stub",
+      "notes": ""
+    },
+    "setEnabled": {
+      "status": "stub",
+      "notes": ""
+    },
+    "setLaunchType": {
+      "status": "stub",
+      "notes": ""
+    },
+    "uninstall": {
+      "status": "stub",
+      "notes": ""
+    },
+    "uninstallSelf": {
+      "status": "stub",
+      "notes": ""
+    }
+  }
 }

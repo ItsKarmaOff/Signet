@@ -274,9 +274,53 @@ pub(crate) fn dispatch(host: &mut ExtensionHost, call: Call, tabs: &dyn TabHost)
 mod tests {
     use super::*;
 
+    use crate::host::HostConfig;
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    fn host() -> (tempfile::TempDir, ExtensionHost) {
+        let d = tempfile::tempdir().expect("tempdir");
+        let h = ExtensionHost::new(HostConfig::new(d.path()));
+        (d, h)
+    }
+
     #[test]
-    fn every_namespace_has_a_distinct_name_per_method() {
-        let names: Vec<&str> = all().iter().map(|n| n.name()).collect();
-        assert!(names.len() >= 20);
+    fn registered_methods_are_distinct_and_known_to_the_schema_or_internal() {
+        let (_d, h) = host();
+        let methods = h.apis.methods();
+        assert!(methods.len() > 200, "{} methods", methods.len());
+        for m in &methods {
+            assert!(schema::locate(m).is_some(), "{m} is registered but its namespace is not in the schema");
+        }
+        assert!(h.apis.knows("tabs.query") && h.apis.knows("__listen") && !h.apis.knows("tabs.move"));
+    }
+
+    /// What the page binder answers on its own (custom bindings, `fns['ns.member']`), without asking the host.
+    fn client_side() -> HashSet<String> {
+        let js = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/api-custom-bindings.js")).expect("custom bindings");
+        regex::Regex::new(r"fns\['([A-Za-z.]+)'\]").expect("regex").captures_iter(&js).map(|c| c[1].to_string()).collect()
+    }
+
+    /// One source of truth for "what is implemented": the registered namespaces (plus the binder's own members). The
+    /// status files, which the page binder and the Settings page read, must say the same.
+    #[test]
+    fn the_status_files_agree_with_the_registered_methods() {
+        let (_d, h) = host();
+        let implemented: HashSet<String> = h.implemented_methods().into_iter().chain(client_side()).collect();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/api-status");
+        let mut wrong = Vec::new();
+        for (ns, _) in schema::namespaces() {
+            let status: Value = std::fs::read_to_string(dir.join(format!("{ns}.json"))).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            assert!(!status.is_null(), "assets/api-status/{ns}.json is missing");
+            let ns_ok = status["status"].as_str() != Some("stub");
+            for path in schema::function_paths(ns) {
+                let member = path.strip_prefix(&format!("{ns}.")).unwrap_or("");
+                let says = status["members"].get(member).and_then(|m| m["status"].as_str()).map(|s| s != "stub").unwrap_or(ns_ok);
+                if says != implemented.contains(&path) {
+                    wrong.push(format!("{path}: status file says {}, the host {}", if says { "implemented" } else { "stub" }, if says { "does not register it" } else { "registers it" }));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "update assets/api-status (python3 tools/gen_api_schema.py) or the namespace modules:\n{}", wrong.join("\n"));
     }
 }

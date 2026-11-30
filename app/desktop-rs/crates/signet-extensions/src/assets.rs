@@ -21,10 +21,10 @@ pub fn webstore_script() -> String {
     format!("{BRIDGE_JS}\n;\n{WEBSTORE_JS}\n")
 }
 
-/// True when the schema-driven binder should build `chrome` instead of `extension-apis-install.js`: the config flag
-/// `apiBinder`, or the environment variable `SIGNET_API_BINDER=1` (development switch while the host migrates).
+/// True when the schema-driven binder builds `chrome` (the default) instead of `extension-apis-install.js`: the config
+/// flag `apiBinder`, or else `SIGNET_API_BINDER=0` / `false` in the environment switches it off for one release.
 pub fn binder_enabled(config: &serde_json::Value) -> bool {
-    config.get("apiBinder").and_then(|v| v.as_bool()).unwrap_or_else(|| matches!(std::env::var("SIGNET_API_BINDER").as_deref(), Ok("1") | Ok("true")))
+    config.get("apiBinder").and_then(|v| v.as_bool()).unwrap_or_else(crate::host::binder_default)
 }
 
 /// Script for an extension context: the config object, the bridge, the installer and the entry point.
@@ -37,8 +37,8 @@ pub fn context_script(config: &serde_json::Value) -> String {
 }
 
 /// Same as `context_script` but always with the binder. The config gets the binder's extras: the api-status of every
-/// namespace, the platform, and no catalog (the schema replaces it). `argStyle` stays 'legacy' (arguments as the extension
-/// passed them) until the Rust dispatcher takes full-arity validated arguments (`"argStyle": "full"` in the config).
+/// namespace, the platform, and no catalog (the schema replaces it). `ExtensionHost::page_script` also sends
+/// `"argStyle": "full"` (validated full arity arguments and `__listen` reports), which the dispatcher expects.
 pub fn binder_context_script(config: &serde_json::Value) -> String {
     let mut cfg = config.clone();
     if let Some(obj) = cfg.as_object_mut() {
@@ -48,7 +48,7 @@ pub fn binder_context_script(config: &serde_json::Value) -> String {
         obj.entry("platform").or_insert_with(|| (if cfg!(target_os = "macos") { "mac" } else if cfg!(windows) { "win" } else { "linux" }).into());
     }
     format!(
-        "globalThis.__signetExtensionConfig = {cfg};\nglobalThis.__signetApiSchema = {API_SCHEMA_JSON};\n{BRIDGE_JS}\n;\n{INSTALL_JS}\n;\n{API_BINDER_JS}\n;\n{API_CUSTOM_BINDINGS_JS}\n;\n{EXTENSION_APIS_JS}\n"
+        "globalThis.__signetExtensionConfig = {cfg};\nglobalThis.__signetApiSchema = {API_SCHEMA_JSON};\n{BRIDGE_JS}\n;\n{INSTALL_JS}\n;\n{API_BINDER_JS}\n;\n{API_CUSTOM_BINDINGS_JS}\n;\n{NET_JS}\n;\n{EXTENSION_APIS_JS}\n"
     )
 }
 
@@ -72,8 +72,8 @@ mod tests {
         ] {
             assert!(!s.contains('\u{2014}') && !s.contains('\u{2013}'), "{name} has a long dash");
         }
-        let s = context_script(&serde_json::json!({ "id": "x" }));
-        assert!(s.starts_with("globalThis.__signetExtensionConfig = {\"id\":\"x\"};"));
+        let s = context_script(&serde_json::json!({ "id": "x", "apiBinder": false }));
+        assert!(s.starts_with("globalThis.__signetExtensionConfig = {\"apiBinder\":false,\"id\":\"x\"};") || s.starts_with("globalThis.__signetExtensionConfig = {\"id\":\"x\",\"apiBinder\":false};"));
         assert!(s.contains("__signetInstallApis") && s.contains("__signetCrx"));
         assert!(webstore_script().contains("webstorePrivate"));
     }
@@ -87,8 +87,9 @@ mod tests {
         let s = binder_context_script(&serde_json::json!({ "id": "x", "catalog": { "a": 1 } }));
         assert!(s.contains("\"apiBinder\":true") && !s.contains("\"catalog\"") && s.contains("globalThis.__signetApiSchema = {"));
         assert!(s.contains("__signetBindApis") && s.contains("__signetInstallApis"));
-        // the default stays the current installer
+        // the flag decides; without it the binder is the default
         assert!(!context_script(&serde_json::json!({ "id": "x", "apiBinder": false })).contains("globalThis.__signetApiSchema = "));
         assert!(context_script(&serde_json::json!({ "id": "x", "apiBinder": true })).contains("globalThis.__signetApiSchema = "));
+        assert_eq!(binder_enabled(&serde_json::json!({})), crate::host::binder_default());
     }
 }

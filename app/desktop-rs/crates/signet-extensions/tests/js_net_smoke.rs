@@ -7,6 +7,15 @@ use std::process::Command;
 
 #[test]
 fn net_events_register_with_the_host_and_answer_blocking_requests() {
+    run(false);
+}
+
+#[test]
+fn the_binder_wires_the_net_events_the_same_way() {
+    run(true);
+}
+
+fn run(binder: bool) {
     if !Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
         eprintln!("node not found: skipping");
         return;
@@ -18,7 +27,9 @@ fn net_events_register_with_the_host_and_answer_blocking_requests() {
         json!({ "manifest_version": 2, "name": "Net", "version": "1.0", "permissions": ["webRequest", "webRequestBlocking", "webNavigation", "downloads", "<all_urls>"], "background": { "scripts": ["bg.js"] } }).to_string(),
     )
     .unwrap();
-    let mut host = ExtensionHost::new(HostConfig::new(data.path()));
+    let mut cfg = HostConfig::new(data.path());
+    cfg.api_binder = binder;
+    let mut host = ExtensionHost::new(cfg);
     host.add_unpacked(ext.path()).unwrap();
     let id = host.registry.list()[0].id.clone();
     let script = host.page_script(&id, "worker", "worker-1", None, 0).expect("script");

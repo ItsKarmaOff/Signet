@@ -24,7 +24,10 @@ fn the_context_script_builds_a_working_chrome_object() {
         json!({ "manifest_version": 3, "name": "Smoke", "version": "1.0", "default_locale": "en", "permissions": ["storage", "alarms", "contextMenus", "tabs"], "action": {}, "background": { "service_worker": "sw.js" } }).to_string(),
     )
     .unwrap();
-    let mut host = ExtensionHost::new(HostConfig::new(data.path()));
+    // This test covers the old installer (SIGNET_API_BINDER=0); the binder has its own tests.
+    let mut cfg = HostConfig::new(data.path());
+    cfg.api_binder = false;
+    let mut host = ExtensionHost::new(cfg);
     host.add_unpacked(ext.path()).unwrap();
     let id = host.registry.list()[0].id.clone();
     let script = host.page_script(&id, "page", "page-1", None, 0).expect("script");

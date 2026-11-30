@@ -1,5 +1,5 @@
 {
-  "status": "partial",
+  "status": "implemented",
   "notes": "Only title and body reach the OS; click events are never reported.",
   "members": {
     "onClicked": {

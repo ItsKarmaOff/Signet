@@ -1,5 +1,14 @@
 {
-  "status": "implemented",
+  "status": "partial",
   "notes": "",
-  "members": {}
+  "members": {
+    "addHostAccessRequest": {
+      "status": "stub",
+      "notes": ""
+    },
+    "removeHostAccessRequest": {
+      "status": "stub",
+      "notes": ""
+    }
+  }
 }
