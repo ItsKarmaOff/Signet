@@ -391,8 +391,16 @@ fn is_descendant(view: ObjPtr, ancestor: *mut c_void) -> bool {
     if view.is_null() || ancestor.is_null() {
         return false;
     }
-    let r: bool = unsafe { objc2::msg_send![obj(view), isDescendantOf: obj(ancestor)] };
-    r
+    // The first responder can be the NSWindow itself (not an NSView): it has no `isDescendantOf:`.
+    unsafe {
+        let ns_view = objc_getClass(c"NSView".as_ptr());
+        let is_view: bool = objc2::msg_send![obj(view), isKindOfClass: obj(ns_view)];
+        if !is_view {
+            return false;
+        }
+        let r: bool = objc2::msg_send![obj(view), isDescendantOf: obj(ancestor)];
+        r
+    }
 }
 
 /// The view of `window` that handles GPUI's keyboard input. It is the `GPUIView` subview of the content view (the
