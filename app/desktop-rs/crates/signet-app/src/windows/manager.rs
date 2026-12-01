@@ -578,6 +578,9 @@ impl Manager {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(g.x as f32), px(g.y as f32)), size(px(g.width.max(1.0) as f32), px(g.height.max(1.0) as f32))))),
                 titlebar: Some(TitlebarOptions { title: Some(s.name().into()), appears_transparent: true, traffic_light_position: None }),
                 window_background: WindowBackgroundAppearance::Transparent,
+                // Linux has no child windows: a floating (transient) window is not tiled by the window manager.
+                #[cfg(target_os = "linux")]
+                kind: gpui::WindowKind::Floating,
                 focus: take_focus,
                 show: true,
                 is_movable: false,
